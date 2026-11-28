@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { addDays, parseISO } from 'date-fns';
 import {
   AlertCircle,
@@ -6,7 +6,6 @@ import {
   Boxes,
   ClipboardCheck,
   Download,
-  FileSpreadsheet,
   Flame,
   History,
   Layers,
@@ -29,7 +28,6 @@ import {
   EquipmentFormData,
   GlobalEquipmentModel,
   MaintenanceLog,
-  SheetSyncConfig,
   SortOption,
   StationSettings,
   StatusFilter,
@@ -37,19 +35,7 @@ import {
   User,
 } from './types';
 import { apiService } from './services/api';
-import {
-  clearGoogleAccessToken,
-  getGoogleAccessToken,
-  googleSignIn,
-  googleSignOut,
-  subscribeAuthState,
-} from './services/googleAuth';
-import {
-  DEFAULT_SHEET_SYNC_CONFIG,
-  extractSpreadsheetId,
-  fetchLhunikFromGoogleSheet,
-  isSheetSyncDue,
-} from './services/sheetsSync';
+import { googleSignIn, googleSignOut, subscribeAuthState } from './services/googleAuth';
 import {
   STATUS_PRIORITY,
   computeEquipmentStatus,
@@ -145,19 +131,6 @@ export default function App() {
     useState<GlobalEquipmentModel | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Google Sheets "Lhůtník" sync state (persisted in PostgreSQL per station; OAuth token strictly in memory)
-  const [sheetSyncConfig, setSheetSyncConfig] = useState<SheetSyncConfig>(() => ({
-    ...DEFAULT_SHEET_SYNC_CONFIG,
-  }));
-  const sheetSyncConfigRef = useRef<SheetSyncConfig>(sheetSyncConfig);
-  sheetSyncConfigRef.current = sheetSyncConfig;
-  const [googleConnected, setGoogleConnected] = useState(false);
-  const [googleUserEmail, setGoogleUserEmail] = useState<string | null>(null);
-  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
-  const [sheetSyncing, setSheetSyncing] = useState(false);
-  const [sheetSyncError, setSheetSyncError] = useState<string | null>(null);
-  const autoSyncAttemptedRef = useRef(false);
-
   const isAdmin = user?.role === 'admin';
 
   const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
@@ -181,14 +154,6 @@ export default function App() {
       setModels(data.models);
       setInventory(data.inventory);
       setLogs(data.logs);
-      if (data.sheetSyncConfig) {
-        const merged: SheetSyncConfig = {
-          ...DEFAULT_SHEET_SYNC_CONFIG,
-          ...data.sheetSyncConfig,
-        };
-        sheetSyncConfigRef.current = merged;
-        setSheetSyncConfig(merged);
-      }
       setDataError(null);
     } catch (err) {
       const msg =
@@ -202,7 +167,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const unsubscribe = subscribeAuthState(async (fbUser, sheetsAccessToken) => {
+    const unsubscribe = subscribeAuthState(async (fbUser) => {
       if (!active) return;
 
       if (!fbUser) {
@@ -211,14 +176,9 @@ export default function App() {
         setModels([]);
         setInventory([]);
         setLogs([]);
-        setGoogleConnected(false);
-        setGoogleUserEmail(null);
         setInitializing(false);
         return;
       }
-
-      setGoogleConnected(Boolean(sheetsAccessToken));
-      setGoogleUserEmail(fbUser.email ?? fbUser.displayName ?? null);
 
       try {
         const data = await apiService.bootstrap();
@@ -229,12 +189,6 @@ export default function App() {
         setModels(data.models);
         setInventory(data.inventory);
         setLogs(data.logs);
-        const mergedSync: SheetSyncConfig = {
-          ...DEFAULT_SHEET_SYNC_CONFIG,
-          ...(data.sheetSyncConfig ?? {}),
-        };
-        sheetSyncConfigRef.current = mergedSync;
-        setSheetSyncConfig(mergedSync);
         setAuthError(null);
         setDataError(null);
       } catch (err) {
@@ -256,144 +210,11 @@ export default function App() {
     };
   }, [pushToast]);
 
-  const persistSheetSyncConfig = useCallback(
-    (nextConfig: SheetSyncConfig) => {
-      sheetSyncConfigRef.current = nextConfig;
-      setSheetSyncConfig(nextConfig);
-      if (user?.role === 'admin') {
-        void apiService.saveSheetSyncConfig(nextConfig).catch(() => {
-          pushToast('error', 'Nepodařilo se uložit nastavení synchronizace.');
-        });
-      }
-    },
-    [pushToast, user?.role]
-  );
-
-  const handleUpdateSheetSyncConfig = useCallback(
-    (patch: Partial<SheetSyncConfig>) => {
-      setSheetSyncError(null);
-      const next: SheetSyncConfig = {
-        ...sheetSyncConfigRef.current,
-        ...patch,
-      };
-      persistSheetSyncConfig(next);
-      if (patch.spreadsheetId !== undefined || patch.checkInterval !== undefined) {
-        autoSyncAttemptedRef.current = false;
-      }
-    },
-    [persistSheetSyncConfig]
-  );
-
-  const handleCheckSheetNow = useCallback(
-    async (override?: {
-      spreadsheetUrlOrId?: string;
-      sheetName?: string;
-      forceApply?: boolean;
-      accessTokenOverride?: string;
-    }) => {
-      const latestConfig = sheetSyncConfigRef.current;
-      const token = override?.accessTokenOverride ?? getGoogleAccessToken();
-      if (!token) {
-        setGoogleConnected(false);
-        setSheetSyncError(
-          'Pro kontrolu tabulky Google Sheets se nejprve přihlaste účtem Google.'
-        );
-        return;
-      }
-
-      const rawSource = override?.spreadsheetUrlOrId ?? latestConfig.spreadsheetUrlOrId;
-      const spreadsheetId = override?.spreadsheetUrlOrId
-        ? extractSpreadsheetId(override.spreadsheetUrlOrId)
-        : latestConfig.spreadsheetId || extractSpreadsheetId(rawSource);
-
-      if (!spreadsheetId) {
-        setSheetSyncError('Zadejte prosím platný odkaz nebo ID tabulky Google Sheets „Lhůtník“.');
-        return;
-      }
-
-      const targetSheetName =
-        override && 'sheetName' in override ? override.sheetName : latestConfig.sheetName;
-
-      setSheetSyncing(true);
-      setSheetSyncError(null);
-      try {
-        const result = await fetchLhunikFromGoogleSheet(spreadsheetId, targetSheetName, token);
-        const nowIso = new Date().toISOString();
-        const hasChanged =
-          Boolean(override?.forceApply) ||
-          !latestConfig.lastContentHash ||
-          result.contentHash !== latestConfig.lastContentHash;
-
-        if (hasChanged) {
-          const summary = await apiService.syncGlobalCatalogFromSheet(result.categories);
-          const updatedConfig: SheetSyncConfig = {
-            ...latestConfig,
-            spreadsheetUrlOrId: rawSource.trim() || spreadsheetId,
-            spreadsheetId,
-            spreadsheetTitle: result.spreadsheetTitle,
-            sheetName: result.sheetName,
-            availableSheets: result.availableSheets,
-            lastCheckedAt: nowIso,
-            lastUpdatedAt: nowIso,
-            lastContentHash: result.contentHash,
-            lastRowCount: summary.ruleCount,
-            lastCategoryCount: summary.categoryCount,
-          };
-          await apiService.saveSheetSyncConfig(updatedConfig);
-          sheetSyncConfigRef.current = updatedConfig;
-          setSheetSyncConfig(updatedConfig);
-          await loadData();
-          pushToast(
-            'success',
-            `Globální seznam aktualizován ze zdroje „${result.spreadsheetTitle}“ (${summary.categoryCount} kategorií, ${summary.ruleCount} pravidel).`
-          );
-        } else {
-          const checkedConfig: SheetSyncConfig = {
-            ...latestConfig,
-            spreadsheetUrlOrId: rawSource.trim() || spreadsheetId,
-            spreadsheetId,
-            spreadsheetTitle: result.spreadsheetTitle,
-            sheetName: result.sheetName,
-            availableSheets: result.availableSheets,
-            lastCheckedAt: nowIso,
-            lastRowCount: result.rules.length,
-            lastCategoryCount: result.categories.length,
-          };
-          await apiService.saveSheetSyncConfig(checkedConfig);
-          sheetSyncConfigRef.current = checkedConfig;
-          setSheetSyncConfig(checkedConfig);
-          pushToast(
-            'info',
-            `Tabulka „${result.spreadsheetTitle}“ je aktuální — žádné nové změny.`
-          );
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Synchronizace s Google Sheets selhala.';
-        if (message === 'AUTH_EXPIRED') {
-          clearGoogleAccessToken();
-          setGoogleConnected(false);
-          const expiredMsg =
-            'Přihlášení k účtu Google vypršelo. Přihlaste se prosím znovu pro načtení tabulky.';
-          setSheetSyncError(expiredMsg);
-          pushToast('error', expiredMsg);
-        } else {
-          setSheetSyncError(message);
-          pushToast('error', message);
-        }
-      } finally {
-        setSheetSyncing(false);
-      }
-    },
-    [loadData, pushToast]
-  );
-
   const handleAppGoogleSignIn = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const { user: fbUser, accessToken } = await googleSignIn();
-      setGoogleConnected(Boolean(accessToken));
-      setGoogleUserEmail(fbUser.email ?? fbUser.displayName ?? null);
+      await googleSignIn();
       const data = await apiService.bootstrap();
       setUser(data.user);
       setStationSettings(data.stationSettings);
@@ -401,12 +222,6 @@ export default function App() {
       setModels(data.models);
       setInventory(data.inventory);
       setLogs(data.logs);
-      const mergedSync: SheetSyncConfig = {
-        ...DEFAULT_SHEET_SYNC_CONFIG,
-        ...(data.sheetSyncConfig ?? {}),
-      };
-      sheetSyncConfigRef.current = mergedSync;
-      setSheetSyncConfig(mergedSync);
       pushToast('success', `Přihlášeno ke stanici ${data.user.stationName}.`);
     } catch (err) {
       const message =
@@ -420,67 +235,6 @@ export default function App() {
     }
   }, [pushToast]);
 
-  const handleGoogleSignIn = useCallback(async () => {
-    setGoogleAuthLoading(true);
-    setSheetSyncError(null);
-    try {
-      const { user: fbUser, accessToken } = await googleSignIn();
-      setGoogleConnected(Boolean(accessToken));
-      setGoogleUserEmail(fbUser.email ?? fbUser.displayName ?? null);
-      pushToast('success', 'Účet Google byl připojen ke čtení tabulek Google Sheets.');
-
-      const currentCfg = sheetSyncConfigRef.current;
-      if (accessToken && currentCfg.spreadsheetId && isSheetSyncDue(currentCfg)) {
-        autoSyncAttemptedRef.current = true;
-        await handleCheckSheetNow({ accessTokenOverride: accessToken });
-      }
-    } catch (err) {
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Přihlášení účtem Google bylo zrušeno nebo se nezdařilo.';
-      setSheetSyncError(message);
-    } finally {
-      setGoogleAuthLoading(false);
-    }
-  }, [handleCheckSheetNow, pushToast]);
-
-  const handleGoogleSignOut = useCallback(async () => {
-    clearGoogleAccessToken();
-    setGoogleConnected(false);
-    setSheetSyncError(null);
-    pushToast('info', 'Přístup ke čtení Google Sheets byl v této relaci odpojen.');
-  }, [pushToast]);
-
-  // Automatic weekly/monthly update check whenever due and Google Sheets token is active
-  useEffect(() => {
-    if (
-      user &&
-      isAdmin &&
-      googleConnected &&
-      sheetSyncConfig.spreadsheetId &&
-      isSheetSyncDue(sheetSyncConfig) &&
-      !sheetSyncing &&
-      !autoSyncAttemptedRef.current
-    ) {
-      autoSyncAttemptedRef.current = true;
-      void handleCheckSheetNow();
-    }
-  }, [user, isAdmin, googleConnected, sheetSyncConfig, sheetSyncing, handleCheckSheetNow]);
-
-  // Periodic background check while app remains open so weekly/monthly interval triggers automatically
-  useEffect(() => {
-    if (!user || !isAdmin || !sheetSyncConfig.spreadsheetId) return;
-    const intervalId = window.setInterval(() => {
-      const cfg = sheetSyncConfigRef.current;
-      if (getGoogleAccessToken() && isSheetSyncDue(cfg)) {
-        autoSyncAttemptedRef.current = false;
-        void handleCheckSheetNow();
-      }
-    }, 60 * 60 * 1000);
-    return () => window.clearInterval(intervalId);
-  }, [user, isAdmin, sheetSyncConfig.spreadsheetId, handleCheckSheetNow]);
-
   const handleLogout = async () => {
     await googleSignOut();
     setUser(null);
@@ -491,8 +245,6 @@ export default function App() {
     setSelectedItem(null);
     setQrModalItem(null);
     setShowSettingsModal(false);
-    setGoogleConnected(false);
-    setGoogleUserEmail(null);
     setView('dashboard');
   };
 
@@ -917,6 +669,27 @@ export default function App() {
     }
   };
 
+  const handleImportCatalogCsv = async (
+    incomingCategories: EquipmentCategory[],
+    fileName: string
+  ) => {
+    try {
+      const summary = await apiService.importGlobalCatalogCsv(incomingCategories);
+      await loadData();
+      pushToast(
+        'success',
+        `Katalog aktualizován z „${fileName}“ (${summary.categoryCount} kategorií, ${summary.ruleCount} pravidel).`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Nepodařilo se importovat globální katalog z CSV.';
+      pushToast('error', msg);
+      throw new Error(msg);
+    }
+  };
+
   const handleScan = useCallback(
     (scannedId: string) => {
       setShowScanner(false);
@@ -1278,69 +1051,6 @@ export default function App() {
                   </button>
                 </div>
               )}
-
-              {/* Admin notice when scheduled weekly/monthly Google Sheets "Lhůtník" check is due */}
-              {isAdmin &&
-                sheetSyncConfig.spreadsheetId &&
-                isSheetSyncDue(sheetSyncConfig) && (
-                  <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 px-5 py-4 sm:flex-row sm:items-center">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
-                        <FileSpreadsheet className="h-4.5 w-4.5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-emerald-950">
-                          Naplánovaná kontrola tabulky „{sheetSyncConfig.spreadsheetTitle || 'Lhůtník'}“
-                        </div>
-                        <p className="mt-0.5 text-xs text-emerald-800">
-                          {sheetSyncConfig.checkInterval === 'weekly'
-                            ? 'Týdenní kontrola aktualizací globálního seznamu je připravena ke spuštění.'
-                            : 'Měsíční kontrola aktualizací globálního seznamu je připravena ke spuštění.'}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2 self-start sm:self-auto">
-                      {googleConnected ? (
-                        <button
-                          type="button"
-                          disabled={sheetSyncing}
-                          onClick={() => void handleCheckSheetNow()}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${sheetSyncing ? 'animate-spin' : ''}`}
-                          />
-                          <span>
-                            {sheetSyncing ? 'Kontroluji...' : 'Zkontrolovat aktualizace'}
-                          </span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={googleAuthLoading}
-                          onClick={() => void handleGoogleSignIn()}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60"
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${googleAuthLoading ? 'animate-spin' : ''}`}
-                          />
-                          <span>
-                            {googleAuthLoading
-                              ? 'Přihlašování...'
-                              : 'Přihlásit Google a zkontrolovat'}
-                          </span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setView('catalog')}
-                        className="inline-flex min-h-[38px] items-center whitespace-nowrap rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-50"
-                      >
-                        Nastavení
-                      </button>
-                    </div>
-                  </div>
-                )}
 
               {/* 4-column KPI strip */}
               <section
@@ -1959,16 +1669,7 @@ export default function App() {
               onSaveModel={handleSaveGlobalModel}
               onDeleteModel={handleDeleteGlobalModel}
               onSaveCategory={handleSaveCategory}
-              sheetSyncConfig={sheetSyncConfig}
-              googleConnected={googleConnected}
-              googleUserEmail={googleUserEmail}
-              googleAuthLoading={googleAuthLoading}
-              sheetSyncing={sheetSyncing}
-              sheetSyncError={sheetSyncError}
-              onGoogleSignIn={handleGoogleSignIn}
-              onGoogleSignOut={handleGoogleSignOut}
-              onUpdateSheetSyncConfig={handleUpdateSheetSyncConfig}
-              onCheckSheetNow={handleCheckSheetNow}
+              onImportCatalogCsv={handleImportCatalogCsv}
             />
           )}
 

@@ -23,7 +23,6 @@ import type {
   GlobalEquipmentModel,
   MaintenanceLog,
   PeriodicalCheckTask,
-  SheetSyncConfig,
   StationLocation,
   StationSettings,
   User,
@@ -91,7 +90,6 @@ export interface DbUserWithStation {
   stationAddress: string;
   warningDaysBeforeDue: number;
   locations: StationLocation[];
-  sheetSyncConfig: SheetSyncConfig | null;
 }
 
 export class DomainError extends Error {
@@ -211,7 +209,6 @@ export async function ensureAppSeeded(): Promise<void> {
           address: '',
           warningDaysBeforeDue: 3,
           locations: DEFAULT_STATION_LOCATIONS.map((l) => l.name),
-          sheetSyncConfig: null,
         })
         .onConflictDoNothing({ target: stations.id });
 
@@ -388,7 +385,6 @@ export async function getOrCreateUser(params: {
       stationAddress: stationRow.address,
       warningDaysBeforeDue: stationRow.warningDaysBeforeDue,
       locations: stationLocationList,
-      sheetSyncConfig: stationRow.sheetSyncConfig ?? null,
     };
   } catch (error) {
     if (error instanceof DomainError) throw error;
@@ -664,25 +660,6 @@ export async function updateUserAndStationSettings(
   } catch (error) {
     if (error instanceof DomainError) throw error;
     console.error('Database query failed (updateUserAndStationSettings):', error);
-    throw new Error('Database query failed. Please try again later.', { cause: error });
-  }
-}
-
-export async function updateStationSheetSyncConfig(
-  stationId: string,
-  config: SheetSyncConfig
-): Promise<SheetSyncConfig> {
-  try {
-    await db
-      .update(stations)
-      .set({
-        sheetSyncConfig: config,
-        updatedAt: new Date(),
-      })
-      .where(eq(stations.id, stationId));
-    return config;
-  } catch (error) {
-    console.error('Database query failed (updateStationSheetSyncConfig):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }
@@ -1310,14 +1287,14 @@ export async function performStationBulkCheck(
   }
 }
 
-// --- Google Sheets "Lhůtník" Global Catalog Sync ---
+// --- Global Catalog Manual CSV Import ---
 
-export async function syncGlobalCatalogFromSheetDb(
+export async function importGlobalCatalogCategories(
   incomingCategories: EquipmentCategory[]
 ): Promise<{ categoryCount: number; ruleCount: number; updatedModelsCount: number }> {
   try {
     if (incomingCategories.length === 0) {
-      throw new DomainError('Z tabulky nebyly načteny žádné kategorie.', 400);
+      throw new DomainError('Ze souboru CSV nebyly načteny žádné kategorie.', 400);
     }
 
     return await db.transaction(async (tx) => {
@@ -1431,7 +1408,7 @@ export async function syncGlobalCatalogFromSheetDb(
     });
   } catch (error) {
     if (error instanceof DomainError) throw error;
-    console.error('Database query failed (syncGlobalCatalogFromSheetDb):', error);
+    console.error('Database query failed (importGlobalCatalogCategories):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }

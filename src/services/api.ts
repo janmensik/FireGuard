@@ -3,7 +3,6 @@ import {
   EquipmentCategory,
   GlobalEquipmentModel,
   MaintenanceLog,
-  SheetSyncConfig,
   StationSettings,
   User,
 } from '../types';
@@ -12,7 +11,6 @@ import { getFirebaseIdToken } from './googleAuth';
 export interface BootstrapPayload {
   user: User;
   stationSettings: StationSettings;
-  sheetSyncConfig: SheetSyncConfig | null;
   categories: EquipmentCategory[];
   models: GlobalEquipmentModel[];
   inventory: Equipment[];
@@ -77,7 +75,6 @@ export const apiService = {
   async getMe(): Promise<{
     user: User;
     stationSettings: StationSettings;
-    sheetSyncConfig: SheetSyncConfig | null;
   }> {
     return apiRequest('/api/me');
   },
@@ -91,14 +88,6 @@ export const apiService = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
-  },
-
-  async saveSheetSyncConfig(config: SheetSyncConfig): Promise<SheetSyncConfig> {
-    const res = await apiRequest<{ sheetSyncConfig: SheetSyncConfig }>('/api/sheet-sync-config', {
-      method: 'PUT',
-      body: JSON.stringify(config),
-    });
-    return res.sheetSyncConfig;
   },
 
   // --- Global Equipment Categories ---
@@ -205,10 +194,10 @@ export const apiService = {
     return res.updatedCount;
   },
 
-  async syncGlobalCatalogFromSheet(
+  async importGlobalCatalogCsv(
     incomingCategories: EquipmentCategory[]
   ): Promise<{ categoryCount: number; ruleCount: number; updatedModelsCount: number }> {
-    return apiRequest('/api/catalog/sync-sheet', {
+    return apiRequest('/api/catalog/import-csv', {
       method: 'POST',
       body: JSON.stringify({ categories: incomingCategories }),
     });

@@ -12,7 +12,6 @@ import type {
   CheckOutcome,
   EquipmentStatus,
   PeriodicalCheckTask,
-  SheetSyncConfig,
   UserRole,
 } from '../types.ts';
 
@@ -23,7 +22,6 @@ export const stations = pgTable('stations', {
   address: text('address').notNull().default(''),
   warningDaysBeforeDue: integer('warning_days_before_due').notNull().default(3),
   locations: jsonb('locations').$type<string[]>().notNull().default([]),
-  sheetSyncConfig: jsonb('sheet_sync_config').$type<SheetSyncConfig | null>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

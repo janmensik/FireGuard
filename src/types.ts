@@ -130,19 +130,3 @@ export interface ToastMessage {
   type: 'success' | 'error' | 'info';
   message: string;
 }
-
-export type SheetSyncInterval = 'weekly' | 'monthly';
-
-export interface SheetSyncConfig {
-  spreadsheetUrlOrId: string;
-  spreadsheetId: string;
-  spreadsheetTitle?: string;
-  sheetName?: string;
-  availableSheets?: string[];
-  checkInterval: SheetSyncInterval;
-  lastCheckedAt: string | null;
-  lastUpdatedAt: string | null;
-  lastContentHash: string | null;
-  lastRowCount?: number;
-  lastCategoryCount?: number;
-}

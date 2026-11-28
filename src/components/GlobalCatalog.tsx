@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   FolderCog,
   Layers,
   Lock,
@@ -10,18 +11,19 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Upload,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { COMMON_PERFORMER_ROLES } from '../data/jsdhoDefaults';
+import { exportCatalogToCsv, parseCatalogCsv } from '../services/catalogCsv';
 import {
   Equipment,
   EquipmentCategory,
   GlobalEquipmentModel,
   PeriodicalCheckTask,
-  SheetSyncConfig,
 } from '../types';
 import { formatIntervalDays, formatTaskPrimaryInterval } from '../utils';
-import SheetsSyncCard from './SheetsSyncCard';
 
 interface GlobalCatalogProps {
   categories: EquipmentCategory[];
@@ -33,20 +35,7 @@ interface GlobalCatalogProps {
   onSaveModel: (model: GlobalEquipmentModel, syncToUnits: boolean) => Promise<void>;
   onDeleteModel: (model: GlobalEquipmentModel) => Promise<void>;
   onSaveCategory: (category: EquipmentCategory) => Promise<void>;
-  sheetSyncConfig: SheetSyncConfig;
-  googleConnected: boolean;
-  googleUserEmail: string | null;
-  googleAuthLoading: boolean;
-  sheetSyncing: boolean;
-  sheetSyncError: string | null;
-  onGoogleSignIn: () => Promise<void>;
-  onGoogleSignOut: () => Promise<void>;
-  onUpdateSheetSyncConfig: (patch: Partial<SheetSyncConfig>) => void;
-  onCheckSheetNow: (override?: {
-    spreadsheetUrlOrId?: string;
-    sheetName?: string;
-    forceApply?: boolean;
-  }) => Promise<void>;
+  onImportCatalogCsv: (categories: EquipmentCategory[], fileName: string) => Promise<void>;
 }
 
 const createEmptyTask = (defaultInterval = 30): PeriodicalCheckTask => ({
@@ -69,19 +58,13 @@ const GlobalCatalog: React.FC<GlobalCatalogProps> = ({
   onSaveModel,
   onDeleteModel,
   onSaveCategory,
-  sheetSyncConfig,
-  googleConnected,
-  googleUserEmail,
-  googleAuthLoading,
-  sheetSyncing,
-  sheetSyncError,
-  onGoogleSignIn,
-  onGoogleSignOut,
-  onUpdateSheetSyncConfig,
-  onCheckSheetNow,
+  onImportCatalogCsv,
 }) => {
   const [tab, setTab] = useState<'models' | 'categories'>('models');
   const [searchTerm, setSearchTerm] = useState('');
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [onlyPendingReview, setOnlyPendingReview] = useState(false);
 
@@ -1057,6 +1040,28 @@ const GlobalCatalog: React.FC<GlobalCatalogProps> = ({
     );
   }
 
+  const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setCsvError(null);
+    setCsvImporting(true);
+    try {
+      const content = await file.text();
+      const parsed = parseCatalogCsv(content);
+      await onImportCatalogCsv(parsed.categories, file.name);
+    } catch (err) {
+      setCsvError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Soubor CSV se nepodařilo zpracovat.'
+      );
+    } finally {
+      setCsvImporting(false);
+    }
+  };
+
   // --- RENDER: MAIN CATALOG LIST VIEW ---
   return (
     <div className="space-y-6">
@@ -1072,6 +1077,30 @@ const GlobalCatalog: React.FC<GlobalCatalogProps> = ({
 
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => exportCatalogToCsv(categories)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              disabled={csvImporting}
+              onClick={() => csvInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{csvImporting ? 'Importuji CSV...' : 'Import CSV'}</span>
+            </button>
             {tab === 'models' ? (
               <button
                 type="button"
@@ -1095,20 +1124,25 @@ const GlobalCatalog: React.FC<GlobalCatalogProps> = ({
         )}
       </div>
 
-      {/* Google Sheets "Lhůtník" Sync Card */}
-      <SheetsSyncCard
-        config={sheetSyncConfig}
-        isAdmin={isAdmin}
-        googleConnected={googleConnected}
-        googleUserEmail={googleUserEmail}
-        isAuthenticating={googleAuthLoading}
-        isSyncing={sheetSyncing}
-        syncError={sheetSyncError}
-        onGoogleSignIn={onGoogleSignIn}
-        onGoogleSignOut={onGoogleSignOut}
-        onUpdateConfig={onUpdateSheetSyncConfig}
-        onCheckNow={onCheckSheetNow}
-      />
+      {csvError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+            <span>{csvError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCsvError(null)}
+            aria-label="Zavřít chybu"
+            className="rounded-lg p-1 text-red-600 transition-colors hover:bg-red-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Top Catalog Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">

@@ -13,12 +13,11 @@ import {
   getAllModels,
   getStationInventory,
   getStationLogs,
+  importGlobalCatalogCategories,
   performStationBulkCheck,
   renameStationEquipment,
-  syncGlobalCatalogFromSheetDb,
   toClientUser,
   toStationSettings,
-  updateStationSheetSyncConfig,
   updateUserAndStationSettings,
   upsertCategory,
   upsertModel,
@@ -30,7 +29,6 @@ import type {
   EquipmentCategory,
   GlobalEquipmentModel,
   MaintenanceLog,
-  SheetSyncConfig,
   StationSettings,
 } from './src/types.ts';
 import { isValidEquipmentId } from './src/utils.ts';
@@ -62,7 +60,6 @@ async function startServer() {
     res.json({
       user: toClientUser(dbUser),
       stationSettings: toStationSettings(dbUser),
-      sheetSyncConfig: dbUser.sheetSyncConfig,
     });
   });
 
@@ -78,7 +75,6 @@ async function startServer() {
       res.json({
         user: toClientUser(dbUser),
         stationSettings: toStationSettings(dbUser),
-        sheetSyncConfig: dbUser.sheetSyncConfig,
         categories,
         models,
         inventory,
@@ -113,26 +109,6 @@ async function startServer() {
       res.json(result);
     } catch (error) {
       handleApiError(res, error, 'Nepodařilo se uložit nastavení stanice.');
-    }
-  });
-
-  // --- Google Sheets Sync Config (stored per station in PostgreSQL) ---
-
-  app.get('/api/sheet-sync-config', requireAuth, (req: AuthRequest, res) => {
-    res.json({ sheetSyncConfig: req.dbUser!.sheetSyncConfig });
-  });
-
-  app.put('/api/sheet-sync-config', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
-      const config = req.body as SheetSyncConfig;
-      if (!config || typeof config !== 'object') {
-        res.status(400).json({ error: 'Neplatná konfigurace synchronizace.' });
-        return;
-      }
-      const saved = await updateStationSheetSyncConfig(req.dbUser!.stationId, config);
-      res.json({ sheetSyncConfig: saved });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit nastavení synchronizace.');
     }
   });
 
@@ -229,14 +205,14 @@ async function startServer() {
     }
   });
 
-  app.post('/api/catalog/sync-sheet', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  app.post('/api/catalog/import-csv', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
     try {
       const body = req.body as { categories?: EquipmentCategory[] };
       if (!Array.isArray(body?.categories) || body.categories.length === 0) {
-        res.status(400).json({ error: 'Z tabulky nebyly načteny žádné kategorie.' });
+        res.status(400).json({ error: 'Ze souboru CSV nebyly načteny žádné kategorie.' });
         return;
       }
-      const summary = await syncGlobalCatalogFromSheetDb(body.categories);
+      const summary = await importGlobalCatalogCategories(body.categories);
       res.json(summary);
     } catch (error) {
       handleApiError(res, error, 'Nepodařilo se aktualizovat globální katalog.');
