@@ -1,0 +1,94 @@
+name: Deploy to Cloud Run
+
+# Automatic redeployment to Google Cloud Run on every push to main.
+#
+# Required GitHub repository settings (Settings -> Secrets and variables -> Actions):
+#   Secrets:
+#     - GCP_SA_KEY: JSON key of a Google Cloud service account with roles:
+#         * Cloud Run Admin (roles/run.admin)
+#         * Cloud Build Editor (roles/cloudbuild.builds.editor)
+#         * Artifact Registry Writer (roles/artifactregistry.writer)
+#         * Service Account User (roles/iam.serviceAccountUser)
+#         * Storage Admin / Object Admin for Cloud Build source bucket
+#   Variables:
+#     - CLOUD_RUN_SERVICE: Exact name of your existing Cloud Run service
+#     - CLOUD_RUN_REGION:  Cloud Run region (e.g. europe-west1)
+#     - GCP_PROJECT_ID:    Google Cloud project ID (e.g. gen-lang-client-0090415019)
+#
+# Note: Deploying with `source: .` preserves your existing Cloud Run environment
+# variables (SQL_*, APP_URL, etc.) and Cloud SQL instance attachment.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloud-run-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Validate deployment configuration
+        env:
+          GCP_SA_KEY_SET: ${{ secrets.GCP_SA_KEY != '' }}
+          CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+          CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          if [ "$GCP_SA_KEY_SET" != "true" ]; then
+            echo "Error: Missing repository secret GCP_SA_KEY."
+            exit 1
+          fi
+          if [ -z "$CLOUD_RUN_SERVICE" ] || [ -z "$CLOUD_RUN_REGION" ] || [ -z "$GCP_PROJECT_ID" ]; then
+            echo "Error: Missing one or more repository variables: CLOUD_RUN_SERVICE, CLOUD_RUN_REGION, GCP_PROJECT_ID."
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          # Alternatively, use Workload Identity Federation instead of GCP_SA_KEY:
+          # workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          # service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ vars.CLOUD_RUN_SERVICE }}
+          region: ${{ vars.CLOUD_RUN_REGION }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          source: .
+          flags: '--allow-unauthenticated'
+
+      - name: Deployment summary
+        run: |
+          echo "Deployed revision to: ${{ steps.deploy.outputs.url }}"
