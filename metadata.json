@@ -1,0 +1,7 @@
+{
+  "name": "FireGuard",
+  "description": "Inventory and maintenance tracking for firefighter equipment with QR code scanning.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

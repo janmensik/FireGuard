@@ -1,0 +1,17 @@
+{
+  "short_name": "FireGuard",
+  "name": "FireGuard — Evidence a údržba hasičského vybavení",
+  "description": "Inventory and maintenance tracking for firefighter equipment with QR code scanning.",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#dc2626",
+  "background_color": "#f8fafc"
+}

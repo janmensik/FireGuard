@@ -1,0 +1,226 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { Check, Copy, Download, Printer, X } from 'lucide-react';
+import { Equipment } from '../types';
+import { getTypeLabel } from '../utils';
+
+interface QRCodeModalProps {
+  equipment: Equipment | null;
+  stationName?: string;
+  onClose: () => void;
+}
+
+export const QRCodeModal: React.FC<QRCodeModalProps> = ({
+  equipment,
+  stationName,
+  onClose,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const qrContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!equipment) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [equipment, onClose]);
+
+  if (!equipment) return null;
+
+  const handleCopyId = async () => {
+    try {
+      await navigator.clipboard.writeText(equipment.id);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted contexts
+    }
+  };
+
+  const handleDownloadSvg = () => {
+    const svgEl = qrContainerRef.current?.querySelector('svg');
+    if (!svgEl) return;
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(svgEl);
+    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fireguard-qr-${equipment.id}.svg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="qr-modal-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="no-print flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h3 id="qr-modal-title" className="truncate text-base font-semibold text-slate-900">
+              QR štítek vybavení
+            </h3>
+            <p className="mt-0.5 truncate text-xs text-slate-500">{equipment.name}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Zavřít"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Printable label preview */}
+        <div className="print-label-card mt-5 flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center">
+          <div ref={qrContainerRef} className="rounded-xl border border-slate-200 bg-white p-4">
+            <QRCodeSVG
+              value={equipment.id}
+              size={180}
+              level="M"
+              includeMargin={false}
+              bgColor="#ffffff"
+              fgColor="#0f172a"
+            />
+          </div>
+
+          <div className="mt-4 font-mono text-xl font-semibold tracking-[0.2em] text-slate-900 tabular-nums">
+            {equipment.id}
+          </div>
+          <div className="mt-1 text-sm font-semibold text-slate-900">{equipment.name}</div>
+          <div className="mt-1 text-xs text-slate-500">
+            {equipment.location} · {getTypeLabel(equipment.type)}
+          </div>
+          {stationName && (
+            <div className="mt-2 text-[11px] font-medium text-slate-400">
+              FireGuard · {stationName} · Interval {equipment.maintenanceFrequency} dní
+            </div>
+          )}
+        </div>
+
+        <div className="no-print mt-5 grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={handleCopyId}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? 'Zkopírováno' : 'Kopírovat'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadSvg}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>SVG</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>Tisknout</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface QRLabelsSheetProps {
+  items: Equipment[];
+  stationName?: string;
+  onSelectEquipment: (item: Equipment) => void;
+}
+
+export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
+  items,
+  stationName,
+  onSelectEquipment,
+}) => {
+  return (
+    <div className="space-y-6">
+      <div className="no-print flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">QR štítky k tisku</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Připravený arch identifikačních štítků pro nalepení na techniku a výstroj ({items.length}{' '}
+            {items.length === 1 ? 'položka' : items.length >= 2 && items.length <= 4 ? 'položky' : 'položek'}).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={items.length === 0}
+          className="flex min-h-[42px] items-center justify-center gap-2 self-start whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50 sm:self-auto"
+        >
+          <Printer className="h-4 w-4" />
+          <span>Vytisknout všechny štítky</span>
+        </button>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white px-6 py-14 text-center">
+          <p className="text-sm font-medium text-slate-900">Zatím nejsou evidovány žádné položky.</p>
+          <p className="mt-1 text-sm text-slate-500">
+            Přidejte vybavení do inventáře a automaticky se zde vygenerují QR štítky.
+          </p>
+        </div>
+      ) : (
+        <div className="print-only-grid grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {items.map((item) => (
+            <div
+              key={item.id}
+              className="print-label-card flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300"
+            >
+              <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
+                <QRCodeSVG
+                  value={item.id}
+                  size={84}
+                  level="M"
+                  includeMargin={false}
+                  bgColor="#ffffff"
+                  fgColor="#0f172a"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="font-mono text-sm font-semibold tracking-wider text-slate-900 tabular-nums">
+                  {item.id}
+                </div>
+                <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
+                  {item.name}
+                </div>
+                <div className="mt-0.5 truncate text-xs text-slate-500">{item.location}</div>
+                <div className="mt-1 text-[11px] text-slate-400">
+                  {stationName || 'FireGuard'} · {item.maintenanceFrequency} dní
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectEquipment(item)}
+                  className="no-print mt-2 text-xs font-medium text-red-600 hover:text-red-700"
+                >
+                  Detail štítku
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
