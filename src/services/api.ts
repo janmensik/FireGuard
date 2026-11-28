@@ -1,161 +1,216 @@
-import { createInitialEquipment, createInitialLogs } from '../mockData';
-import { Equipment, MaintenanceLog, User } from '../types';
-import { computeEquipmentStatus } from '../utils';
+import {
+  Equipment,
+  EquipmentCategory,
+  GlobalEquipmentModel,
+  MaintenanceLog,
+  SheetSyncConfig,
+  StationSettings,
+  User,
+} from '../types';
+import { getFirebaseIdToken } from './googleAuth';
 
-const STORAGE_KEYS = {
-  USER: 'fireguard_user',
-  INVENTORY: 'fireguard_inventory',
-  LOGS: 'fireguard_logs',
-} as const;
-
-function safeReadStorage<T>(key: string): T | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    localStorage.removeItem(key);
-    return null;
-  }
+export interface BootstrapPayload {
+  user: User;
+  stationSettings: StationSettings;
+  sheetSyncConfig: SheetSyncConfig | null;
+  categories: EquipmentCategory[];
+  models: GlobalEquipmentModel[];
+  inventory: Equipment[];
+  logs: MaintenanceLog[];
 }
 
-function safeWriteStorage(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    console.error(`Failed to persist ${key} to localStorage`, err);
-    throw new Error('Nepodařilo se uložit data do úložiště prohlížeče.');
+async function apiRequest<T>(path: string, init: RequestInit = {}, retryOn401 = true): Promise<T> {
+  const token = await getFirebaseIdToken(false);
+  if (!token) {
+    throw new Error('Uživatel není přihlášen.');
   }
-}
 
-function formatNameFromEmail(email: string): string {
-  const localPart = email.split('@')[0] || 'Velitel';
-  if (email.toLowerCase() === 'jan.mensik@gmail.com') {
-    return 'Jan Menšík';
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
-  return localPart
-    .split(/[._-]+/)
-    .filter(Boolean)
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1).toLowerCase())
-    .join(' ');
-}
 
-function readRawInventory(): Equipment[] {
-  const stored = safeReadStorage<Equipment[]>(STORAGE_KEYS.INVENTORY);
-  if (stored && Array.isArray(stored)) {
-    return stored;
-  }
-  const initial = createInitialEquipment();
-  safeWriteStorage(STORAGE_KEYS.INVENTORY, initial);
-  return initial;
-}
+  const response = await fetch(path, {
+    ...init,
+    headers,
+  });
 
-function readRawLogs(): MaintenanceLog[] {
-  const stored = safeReadStorage<MaintenanceLog[]>(STORAGE_KEYS.LOGS);
-  if (stored && Array.isArray(stored)) {
-    return stored;
-  }
-  const initial = createInitialLogs();
-  safeWriteStorage(STORAGE_KEYS.LOGS, initial);
-  return initial;
-}
-
-// Local persistence service structured cleanly for swapping to a backend REST/PHP API.
-export const apiService = {
-  async login(email: string, password: string, stationName?: string): Promise<User> {
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@') || password.trim().length < 3) {
-      throw new Error('Zadejte platný e-mail a heslo (min. 3 znaky).');
+  if (response.status === 401 && retryOn401) {
+    const refreshed = await getFirebaseIdToken(true);
+    if (refreshed) {
+      const retryHeaders = new Headers(init.headers);
+      retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+      if (init.body && !retryHeaders.has('Content-Type')) {
+        retryHeaders.set('Content-Type', 'application/json');
+      }
+      const retryRes = await fetch(path, {
+        ...init,
+        headers: retryHeaders,
+      });
+      if (retryRes.ok) {
+        if (retryRes.status === 204) return undefined as T;
+        return (await retryRes.json()) as T;
+      }
+      const errBody = (await retryRes.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errBody?.error || `Požadavek selhal (${retryRes.status}).`);
     }
+  }
 
-    const user: User = {
-      id: `u-${trimmedEmail.toLowerCase()}`,
-      name: formatNameFromEmail(trimmedEmail),
-      email: trimmedEmail,
-      stationId: 's1',
-      stationName: stationName?.trim() || 'Centrální stanice 01',
-    };
+  if (!response.ok) {
+    const errBody = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(errBody?.error || `Požadavek selhal (${response.status}).`);
+  }
 
-    safeWriteStorage(STORAGE_KEYS.USER, user);
-    return user;
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export const apiService = {
+  async bootstrap(): Promise<BootstrapPayload> {
+    return apiRequest<BootstrapPayload>('/api/bootstrap');
   },
 
-  async logout(): Promise<void> {
-    localStorage.removeItem(STORAGE_KEYS.USER);
+  async getMe(): Promise<{
+    user: User;
+    stationSettings: StationSettings;
+    sheetSyncConfig: SheetSyncConfig | null;
+  }> {
+    return apiRequest('/api/me');
   },
 
-  async getCurrentUser(): Promise<User | null> {
-    return safeReadStorage<User>(STORAGE_KEYS.USER);
+  async saveUserAndStationSettings(payload: {
+    userName: string;
+    userEmail: string;
+    stationSettings: StationSettings;
+  }): Promise<{ user: User; stationSettings: StationSettings }> {
+    return apiRequest('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   },
+
+  async saveSheetSyncConfig(config: SheetSyncConfig): Promise<SheetSyncConfig> {
+    const res = await apiRequest<{ sheetSyncConfig: SheetSyncConfig }>('/api/sheet-sync-config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
+    return res.sheetSyncConfig;
+  },
+
+  // --- Global Equipment Categories ---
+
+  async getCategories(): Promise<EquipmentCategory[]> {
+    return apiRequest<EquipmentCategory[]>('/api/categories');
+  },
+
+  async saveCategory(category: EquipmentCategory): Promise<EquipmentCategory> {
+    return apiRequest<EquipmentCategory>(`/api/categories/${encodeURIComponent(category.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(category),
+    });
+  },
+
+  // --- Global Equipment Models ---
+
+  async getModels(): Promise<GlobalEquipmentModel[]> {
+    return apiRequest<GlobalEquipmentModel[]>('/api/models');
+  },
+
+  async createModelFromCategoryDefaults(params: {
+    categoryId: string;
+    name: string;
+    manufacturer?: string;
+    checkIntervalDays?: number;
+    createdByAdmin?: boolean;
+  }): Promise<GlobalEquipmentModel> {
+    return apiRequest<GlobalEquipmentModel>('/api/models/from-category', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  },
+
+  async saveModel(
+    model: GlobalEquipmentModel,
+    syncIntervalToExistingUnits = false
+  ): Promise<GlobalEquipmentModel> {
+    return apiRequest<GlobalEquipmentModel>(`/api/models/${encodeURIComponent(model.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ model, syncIntervalToExistingUnits }),
+    });
+  },
+
+  async deleteModel(modelId: string): Promise<void> {
+    await apiRequest<void>(`/api/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // --- Station Inventory ---
 
   async getInventory(): Promise<Equipment[]> {
-    const raw = readRawInventory();
-    return raw.map((item) => ({
-      ...item,
-      status: computeEquipmentStatus(item),
-    }));
+    return apiRequest<Equipment[]>('/api/inventory');
   },
 
   async saveEquipment(item: Equipment): Promise<Equipment> {
-    const inventory = readRawInventory();
-    const normalized: Equipment = {
-      ...item,
-      status: computeEquipmentStatus(item),
-    };
-    const exists = inventory.some((i) => i.id === normalized.id);
-    const updated = exists
-      ? inventory.map((i) => (i.id === normalized.id ? normalized : i))
-      : [normalized, ...inventory];
-
-    safeWriteStorage(STORAGE_KEYS.INVENTORY, updated);
-    return normalized;
+    return apiRequest<Equipment>(`/api/inventory/${encodeURIComponent(item.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(item),
+    });
   },
 
   async renameEquipment(oldId: string, newItem: Equipment): Promise<Equipment> {
-    const inventory = readRawInventory();
-    const logs = readRawLogs();
-
-    const normalized: Equipment = {
-      ...newItem,
-      status: computeEquipmentStatus(newItem),
-    };
-
-    const updatedInventory = inventory.map((i) => (i.id === oldId ? normalized : i));
-    safeWriteStorage(STORAGE_KEYS.INVENTORY, updatedInventory);
-
-    const updatedLogs = logs.map((l) =>
-      l.equipmentId === oldId ? { ...l, equipmentId: normalized.id } : l
-    );
-    safeWriteStorage(STORAGE_KEYS.LOGS, updatedLogs);
-
-    return normalized;
+    return apiRequest<Equipment>(`/api/inventory/${encodeURIComponent(oldId)}/rename`, {
+      method: 'PUT',
+      body: JSON.stringify(newItem),
+    });
   },
 
   async deleteEquipment(id: string): Promise<void> {
-    const inventory = readRawInventory();
-    const updatedInventory = inventory.filter((i) => i.id !== id);
-    safeWriteStorage(STORAGE_KEYS.INVENTORY, updatedInventory);
-
-    // Cascade-remove orphaned maintenance logs for the deleted equipment
-    const logs = readRawLogs();
-    const updatedLogs = logs.filter((l) => l.equipmentId !== id);
-    safeWriteStorage(STORAGE_KEYS.LOGS, updatedLogs);
+    await apiRequest<void>(`/api/inventory/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   },
 
+  // --- Maintenance Logs & Bulk Checks ---
+
   async getLogs(equipmentId?: string): Promise<MaintenanceLog[]> {
-    const allLogs = readRawLogs().sort(
-      (a, b) => new Date(b.checkDate).getTime() - new Date(a.checkDate).getTime()
-    );
-    if (equipmentId) {
-      return allLogs.filter((l) => l.equipmentId === equipmentId);
-    }
-    return allLogs;
+    const query = equipmentId ? `?equipmentId=${encodeURIComponent(equipmentId)}` : '';
+    return apiRequest<MaintenanceLog[]>(`/api/logs${query}`);
   },
 
   async saveLog(log: MaintenanceLog): Promise<MaintenanceLog> {
-    const logs = readRawLogs();
-    const updatedLogs = [log, ...logs];
-    safeWriteStorage(STORAGE_KEYS.LOGS, updatedLogs);
-    return log;
+    return apiRequest<MaintenanceLog>('/api/logs', {
+      method: 'POST',
+      body: JSON.stringify(log),
+    });
+  },
+
+  async performBulkCheck(
+    equipmentIds: string[],
+    logData: {
+      performedBy: string;
+      notes: string;
+      statusAfter: MaintenanceLog['statusAfter'];
+      completedTasks: string[];
+    }
+  ): Promise<number> {
+    const res = await apiRequest<{ updatedCount: number }>('/api/checks/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ equipmentIds, logData }),
+    });
+    return res.updatedCount;
+  },
+
+  async syncGlobalCatalogFromSheet(
+    incomingCategories: EquipmentCategory[]
+  ): Promise<{ categoryCount: number; ruleCount: number; updatedModelsCount: number }> {
+    return apiRequest('/api/catalog/sync-sheet', {
+      method: 'POST',
+      body: JSON.stringify({ categories: incomingCategories }),
+    });
   },
 };

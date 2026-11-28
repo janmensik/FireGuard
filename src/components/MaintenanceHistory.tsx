@@ -1,11 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ClipboardList, Search, User as UserIcon } from 'lucide-react';
-import { CheckOutcome, Equipment, MaintenanceLog } from '../types';
+import { ArrowLeft, Check, ClipboardList, Search, User as UserIcon } from 'lucide-react';
+import {
+  CheckOutcome,
+  Equipment,
+  EquipmentCategory,
+  GlobalEquipmentModel,
+  MaintenanceLog,
+} from '../types';
 import { formatCzechDate, getStatusLabel, getStatusTextClass } from '../utils';
 
 interface MaintenanceHistoryProps {
   logs: MaintenanceLog[];
   equipmentMap: Record<string, Equipment>;
+  categoryMap?: Record<string, EquipmentCategory>;
+  modelMap?: Record<string, GlobalEquipmentModel>;
   equipment?: Equipment | null;
   onClose?: () => void;
   onSelectEquipmentCheck?: (item: Equipment) => void;
@@ -14,6 +22,8 @@ interface MaintenanceHistoryProps {
 const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
   logs,
   equipmentMap,
+  categoryMap = {},
+  modelMap = {},
   equipment,
   onClose,
   onSelectEquipmentCheck,
@@ -29,14 +39,16 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
       }
       if (!q) return true;
       const item = equipmentMap[log.equipmentId];
+      const model = item ? modelMap[item.modelId] : undefined;
       return (
         log.performedBy.toLowerCase().includes(q) ||
         log.notes.toLowerCase().includes(q) ||
         log.equipmentId.toLowerCase().includes(q) ||
-        (item?.name.toLowerCase().includes(q) ?? false)
+        (item?.name.toLowerCase().includes(q) ?? false) ||
+        (model?.name.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [logs, equipmentMap, searchTerm, outcomeFilter]);
+  }, [logs, equipmentMap, modelMap, searchTerm, outcomeFilter]);
 
   return (
     <div className="space-y-5">
@@ -60,7 +72,9 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
             {equipment ? (
               <>
                 <span className="font-mono font-semibold text-slate-700">{equipment.id}</span> ·{' '}
-                {equipment.location} · Celkem záznamů:{' '}
+                {categoryMap[equipment.categoryId]?.name ?? 'Ostatní'}
+                {modelMap[equipment.modelId] ? ` · ${modelMap[equipment.modelId].name}` : ''} ·{' '}
+                {equipment.location} · Záznamů:{' '}
                 <span className="tabular-nums">{logs.length}</span>
               </>
             ) : (
@@ -94,7 +108,7 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
             placeholder={
               equipment
                 ? 'Hledat v poznámkách nebo podle osoby...'
-                : 'Hledat vybavení, ID, hasiče nebo poznámku...'
+                : 'Hledat vybavení, model, ID, hasiče...'
             }
             className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
           />
@@ -177,6 +191,17 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
                   <UserIcon className="h-3.5 w-3.5 text-slate-400" />
                   <span>Provedl: {log.performedBy}</span>
                 </div>
+
+                {log.completedTasks && log.completedTasks.length > 0 && (
+                  <ul className="mt-3 space-y-1 text-xs text-slate-600">
+                    {log.completedTasks.map((taskTitle, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <span>{taskTitle}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 {log.notes && (
                   <p className="mt-2.5 text-sm leading-relaxed text-slate-700">{log.notes}</p>

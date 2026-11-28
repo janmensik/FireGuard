@@ -1,0 +1,166 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
+import type {
+  CheckOutcome,
+  EquipmentStatus,
+  PeriodicalCheckTask,
+  SheetSyncConfig,
+  UserRole,
+} from '../types.ts';
+
+export const stations = pgTable('stations', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  code: text('code').notNull().default(''),
+  address: text('address').notNull().default(''),
+  warningDaysBeforeDue: integer('warning_days_before_due').notNull().default(3),
+  locations: jsonb('locations').$type<string[]>().notNull().default([]),
+  sheetSyncConfig: jsonb('sheet_sync_config').$type<SheetSyncConfig | null>(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  email: text('email').notNull(),
+  name: text('name').notNull(),
+  role: text('role').$type<UserRole>().notNull().default('member'),
+  stationId: text('station_id')
+    .references(() => stations.id, { onDelete: 'restrict' })
+    .notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const equipmentCategories = pgTable('equipment_categories', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  defaultCheckIntervalDays: integer('default_check_interval_days').notNull().default(30),
+  defaultTasks: jsonb('default_tasks').$type<PeriodicalCheckTask[]>().notNull().default([]),
+  defaultMaintenanceNotes: text('default_maintenance_notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const globalModels = pgTable('global_models', {
+  id: text('id').primaryKey(),
+  categoryId: text('category_id')
+    .references(() => equipmentCategories.id, { onDelete: 'restrict' })
+    .notNull(),
+  name: text('name').notNull(),
+  manufacturer: text('manufacturer'),
+  checkIntervalDays: integer('check_interval_days').notNull().default(30),
+  periodicalChecks: jsonb('periodical_checks').$type<PeriodicalCheckTask[]>().notNull().default([]),
+  maintenanceNotes: text('maintenance_notes').notNull().default(''),
+  needsAdminReview: boolean('needs_admin_review').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const equipment = pgTable('equipment', {
+  id: text('id').primaryKey(),
+  stationId: text('station_id')
+    .references(() => stations.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  categoryId: text('category_id')
+    .references(() => equipmentCategories.id, { onDelete: 'restrict' })
+    .notNull(),
+  modelId: text('model_id')
+    .references(() => globalModels.id, { onDelete: 'restrict' })
+    .notNull(),
+  lastCheckDate: timestamp('last_check_date'),
+  nextCheckDate: timestamp('next_check_date'),
+  maintenanceFrequency: integer('maintenance_frequency').notNull().default(30),
+  location: text('location').notNull().default(''),
+  status: text('status').$type<EquipmentStatus>().notNull().default('Good'),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const maintenanceLogs = pgTable('maintenance_logs', {
+  id: text('id').primaryKey(),
+  stationId: text('station_id')
+    .references(() => stations.id, { onDelete: 'cascade' })
+    .notNull(),
+  equipmentId: text('equipment_id')
+    .references(() => equipment.id, { onDelete: 'cascade', onUpdate: 'cascade' })
+    .notNull(),
+  performedByUid: text('performed_by_uid').references(() => users.uid, {
+    onDelete: 'set null',
+  }),
+  performedBy: text('performed_by').notNull(),
+  checkDate: timestamp('check_date').notNull(),
+  notes: text('notes').notNull().default(''),
+  statusAfter: text('status_after').$type<CheckOutcome>().notNull(),
+  completedTasks: jsonb('completed_tasks').$type<string[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const stationsRelations = relations(stations, ({ many }) => ({
+  users: many(users),
+  equipment: many(equipment),
+  maintenanceLogs: many(maintenanceLogs),
+}));
+
+export const usersRelations = relations(users, ({ one, many }) => ({
+  station: one(stations, {
+    fields: [users.stationId],
+    references: [stations.id],
+  }),
+  maintenanceLogs: many(maintenanceLogs),
+}));
+
+export const equipmentCategoriesRelations = relations(equipmentCategories, ({ many }) => ({
+  models: many(globalModels),
+  equipment: many(equipment),
+}));
+
+export const globalModelsRelations = relations(globalModels, ({ one, many }) => ({
+  category: one(equipmentCategories, {
+    fields: [globalModels.categoryId],
+    references: [equipmentCategories.id],
+  }),
+  equipment: many(equipment),
+}));
+
+export const equipmentRelations = relations(equipment, ({ one, many }) => ({
+  station: one(stations, {
+    fields: [equipment.stationId],
+    references: [stations.id],
+  }),
+  category: one(equipmentCategories, {
+    fields: [equipment.categoryId],
+    references: [equipmentCategories.id],
+  }),
+  model: one(globalModels, {
+    fields: [equipment.modelId],
+    references: [globalModels.id],
+  }),
+  logs: many(maintenanceLogs),
+}));
+
+export const maintenanceLogsRelations = relations(maintenanceLogs, ({ one }) => ({
+  station: one(stations, {
+    fields: [maintenanceLogs.stationId],
+    references: [stations.id],
+  }),
+  equipmentItem: one(equipment, {
+    fields: [maintenanceLogs.equipmentId],
+    references: [equipment.id],
+  }),
+  author: one(users, {
+    fields: [maintenanceLogs.performedByUid],
+    references: [users.uid],
+  }),
+}));

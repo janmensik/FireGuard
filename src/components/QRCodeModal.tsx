@@ -1,17 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, Download, Printer, X } from 'lucide-react';
-import { Equipment } from '../types';
-import { getTypeLabel } from '../utils';
+import { Equipment, EquipmentCategory, GlobalEquipmentModel } from '../types';
+import { formatIntervalDays } from '../utils';
 
 interface QRCodeModalProps {
   equipment: Equipment | null;
+  categoryName?: string;
+  modelName?: string;
   stationName?: string;
   onClose: () => void;
 }
 
 export const QRCodeModal: React.FC<QRCodeModalProps> = ({
   equipment,
+  categoryName,
+  modelName,
   stationName,
   onClose,
 }) => {
@@ -102,11 +106,13 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
           </div>
           <div className="mt-1 text-sm font-semibold text-slate-900">{equipment.name}</div>
           <div className="mt-1 text-xs text-slate-500">
-            {equipment.location} · {getTypeLabel(equipment.type)}
+            {categoryName || 'Vybavení'}
+            {modelName && modelName !== equipment.name ? ` · ${modelName}` : ''}
           </div>
+          <div className="mt-0.5 text-xs text-slate-500">{equipment.location}</div>
           {stationName && (
             <div className="mt-2 text-[11px] font-medium text-slate-400">
-              FireGuard · {stationName} · Interval {equipment.maintenanceFrequency} dní
+              FireGuard · {stationName} · Interval {formatIntervalDays(equipment.maintenanceFrequency)}
             </div>
           )}
         </div>
@@ -144,12 +150,16 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
 
 interface QRLabelsSheetProps {
   items: Equipment[];
+  categoryMap: Record<string, EquipmentCategory>;
+  modelMap: Record<string, GlobalEquipmentModel>;
   stationName?: string;
   onSelectEquipment: (item: Equipment) => void;
 }
 
 export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
   items,
+  categoryMap,
+  modelMap,
   stationName,
   onSelectEquipment,
 }) => {
@@ -183,42 +193,49 @@ export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
         </div>
       ) : (
         <div className="print-only-grid grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((item) => (
-            <div
-              key={item.id}
-              className="print-label-card flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300"
-            >
-              <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
-                <QRCodeSVG
-                  value={item.id}
-                  size={84}
-                  level="M"
-                  includeMargin={false}
-                  bgColor="#ffffff"
-                  fgColor="#0f172a"
-                />
+          {items.map((item) => {
+            const cat = categoryMap[item.categoryId];
+            const model = modelMap[item.modelId];
+            return (
+              <div
+                key={item.id}
+                className="print-label-card flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300"
+              >
+                <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
+                  <QRCodeSVG
+                    value={item.id}
+                    size={84}
+                    level="M"
+                    includeMargin={false}
+                    bgColor="#ffffff"
+                    fgColor="#0f172a"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono text-sm font-semibold tracking-wider text-slate-900 tabular-nums">
+                    {item.id}
+                  </div>
+                  <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
+                    {item.name}
+                  </div>
+                  <div className="mt-0.5 truncate text-xs text-slate-500">
+                    {cat?.name ?? 'Vybavení'}
+                    {model && model.name !== item.name ? ` · ${model.name}` : ''}
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                    {item.location} · {formatIntervalDays(item.maintenanceFrequency)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectEquipment(item)}
+                    className="no-print mt-2 text-xs font-medium text-red-600 hover:text-red-700"
+                  >
+                    Detail štítku
+                  </button>
+                </div>
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="font-mono text-sm font-semibold tracking-wider text-slate-900 tabular-nums">
-                  {item.id}
-                </div>
-                <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
-                  {item.name}
-                </div>
-                <div className="mt-0.5 truncate text-xs text-slate-500">{item.location}</div>
-                <div className="mt-1 text-[11px] text-slate-400">
-                  {stationName || 'FireGuard'} · {item.maintenanceFrequency} dní
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectEquipment(item)}
-                  className="no-print mt-2 text-xs font-medium text-red-600 hover:text-red-700"
-                >
-                  Detail štítku
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

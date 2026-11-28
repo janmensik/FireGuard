@@ -1,11 +1,25 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { addDays } from 'date-fns';
-import { ArrowLeft, CheckCircle2, OctagonAlert, Wrench } from 'lucide-react';
-import { CheckFormData, CheckOutcome, Equipment } from '../types';
-import { formatCzechDate, getStatusLabel, getStatusTextClass, getTypeLabel } from '../utils';
+import { ArrowLeft, CheckCircle2, Info, OctagonAlert, UserCheck, Wrench } from 'lucide-react';
+import {
+  CheckFormData,
+  CheckOutcome,
+  Equipment,
+  EquipmentCategory,
+  GlobalEquipmentModel,
+} from '../types';
+import {
+  formatCzechDate,
+  formatIntervalDays,
+  formatTaskPrimaryInterval,
+  getStatusLabel,
+  getStatusTextClass,
+} from '../utils';
 
 interface CheckFormProps {
   equipment: Equipment;
+  category?: EquipmentCategory;
+  model?: GlobalEquipmentModel;
   defaultPerformer?: string;
   onSubmit: (log: CheckFormData) => void;
   onCancel: () => void;
@@ -43,15 +57,40 @@ const OUTCOME_OPTIONS: {
 
 const CheckForm: React.FC<CheckFormProps> = ({
   equipment,
+  category,
+  model,
   defaultPerformer = '',
   onSubmit,
   onCancel,
 }) => {
+  const tasks = useMemo(
+    () => model?.periodicalChecks ?? category?.defaultTasks ?? [],
+    [model, category]
+  );
+
   const [performedBy, setPerformedBy] = useState(defaultPerformer);
   const [notes, setNotes] = useState('');
   const [statusAfter, setStatusAfter] = useState<CheckOutcome>('Good');
+  const [checkedTitles, setCheckedTitles] = useState<string[]>(() =>
+    tasks.filter((t) => t.kind === 'check').map((t) => t.title)
+  );
 
   const nextScheduledIso = addDays(new Date(), equipment.maintenanceFrequency).toISOString();
+  const maintenanceNotes = model?.maintenanceNotes || category?.defaultMaintenanceNotes;
+
+  const toggleTask = (title: string) => {
+    setCheckedTitles((prev) =>
+      prev.includes(title) ? prev.filter((t) => t !== title) : [...prev, title]
+    );
+  };
+
+  const handleSelectAllTasks = () => {
+    if (checkedTitles.length === tasks.length) {
+      setCheckedTitles([]);
+    } else {
+      setCheckedTitles(tasks.map((t) => t.title));
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,6 +100,7 @@ const CheckForm: React.FC<CheckFormProps> = ({
       performedBy: trimmedPerformer,
       notes: notes.trim(),
       statusAfter,
+      completedTasks: checkedTitles,
     });
   };
 
@@ -77,12 +117,18 @@ const CheckForm: React.FC<CheckFormProps> = ({
 
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="border-b border-slate-100 pb-5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
             <span className="font-mono font-semibold text-slate-800 tabular-nums">
               {equipment.id}
             </span>
             <span aria-hidden="true">·</span>
-            <span>{getTypeLabel(equipment.type)}</span>
+            <span>{category?.name ?? 'Ostatní'}</span>
+            {model && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-slate-700">{model.name}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{equipment.location}</span>
             <span aria-hidden="true">·</span>
@@ -95,12 +141,99 @@ const CheckForm: React.FC<CheckFormProps> = ({
           </h1>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
             Poslední kontrola: {formatCzechDate(equipment.lastCheckDate)} · Příští termín po
-            zapsání: {formatCzechDate(nextScheduledIso)} (interval {equipment.maintenanceFrequency}{' '}
-            dní)
+            zapsání: {formatCzechDate(nextScheduledIso)} (interval{' '}
+            {formatIntervalDays(equipment.maintenanceFrequency)})
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+          {/* Model maintenance instructions */}
+          {maintenanceNotes && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs leading-relaxed text-slate-600">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+              <div>
+                <span className="font-semibold text-slate-800">Pokyny pro model: </span>
+                {maintenanceNotes}
+              </div>
+            </div>
+          )}
+
+          {/* Exact Periodical Checks & Maintenance Checklist */}
+          {tasks.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Předepsané kontroly a údržba ({checkedTitles.length}/{tasks.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Zaškrtněte úkony ověřené při této kontrole.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSelectAllTasks}
+                  className="text-xs font-medium text-red-600 hover:text-red-700"
+                >
+                  {checkedTitles.length === tasks.length ? 'Zrušit vše' : 'Označit vše'}
+                </button>
+              </div>
+
+              <div className="mt-3 divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+                {tasks.map((task) => {
+                  const checked = checkedTitles.includes(task.title);
+                  const primaryInterval = formatTaskPrimaryInterval(task);
+                  return (
+                    <label
+                      key={task.id}
+                      className="flex cursor-pointer items-start gap-3 bg-white px-4 py-3 transition-colors hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleTask(task.title)}
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-red-600"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <span
+                            className={`text-sm ${
+                              checked ? 'font-medium text-slate-900' : 'text-slate-700'
+                            }`}
+                          >
+                            {task.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                            {task.kind === 'maintenance' ? 'Údržba' : 'Kontrola'}
+                            {primaryInterval ? ` · ${primaryInterval}` : ''}
+                            {task.afterEachUsage && (
+                              <>
+                                {' '}
+                                ·{' '}
+                                <span className="font-sans font-semibold text-amber-700">
+                                  Po použití
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        {task.performedByRole && (
+                          <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                            <UserCheck className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            <span>Kdo provádí: {task.performedByRole}</span>
+                          </div>
+                        )}
+                        {task.instructions && (
+                          <p className="mt-0.5 text-xs text-slate-500">{task.instructions}</p>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label htmlFor="check-performer" className="block text-sm font-medium text-slate-700">
               Kontrolu provedl
@@ -147,12 +280,14 @@ const CheckForm: React.FC<CheckFormProps> = ({
             <label htmlFor="check-notes" className="block text-sm font-medium text-slate-700">
               Poznámky ke kontrole
               {statusAfter !== 'Good' && (
-                <span className="ml-1 text-xs font-normal text-slate-500">(doporučeno popsat závadu)</span>
+                <span className="ml-1 text-xs font-normal text-slate-500">
+                  (doporučeno popsat závadu)
+                </span>
               )}
             </label>
             <textarea
               id="check-notes"
-              rows={4}
+              rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Naměřené hodnoty, stav baterie/tlaku, zjištěné závady nebo vyměněné díly..."

@@ -1,6 +1,14 @@
 import { differenceInCalendarDays, format, isValid, parseISO } from 'date-fns';
 import { cs } from 'date-fns/locale';
-import { CheckOutcome, Equipment, EquipmentStatus, EquipmentType } from './types';
+import type {
+  CheckOutcome,
+  Equipment,
+  EquipmentCategory,
+  EquipmentStatus,
+  EquipmentType,
+  GlobalEquipmentModel,
+  PeriodicalCheckTask,
+} from './types.ts';
 
 export const STATUS_PRIORITY: Record<EquipmentStatus, number> = {
   Overdue: 0,
@@ -36,17 +44,14 @@ export function sanitizeEquipmentId(raw: string): string {
 
 export function parseScannedEquipmentId(raw: string): string {
   const trimmed = raw.trim();
-  // Support FireGuard prefixed QR payload e.g. "FIREGUARD:A1B2C3"
   const prefixMatch = trimmed.match(/FIREGUARD[:/ -]([0-9A-Za-z]{6})/i);
   if (prefixMatch) {
     return prefixMatch[1].toUpperCase();
   }
-  // Support URL query parameter e.g. "?id=A1B2C3"
   const queryMatch = trimmed.match(/[?&]id=([0-9A-Za-z]{6})/i);
   if (queryMatch) {
     return queryMatch[1].toUpperCase();
   }
-  // Fallback to exact 6-char sanitized code
   return trimmed.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 6);
 }
 
@@ -54,7 +59,11 @@ export function parseScannedEquipmentId(raw: string): string {
  * Computes effective operational status based on nextCheckDate while
  * preserving explicit maintenance holds (Out of Service, Needs Repair).
  */
-export function computeEquipmentStatus(item: Equipment, now: Date = new Date()): EquipmentStatus {
+export function computeEquipmentStatus(
+  item: Equipment,
+  now: Date = new Date(),
+  warningDaysBeforeDue = 3
+): EquipmentStatus {
   if (item.status === 'Out of Service' || item.status === 'Needs Repair') {
     return item.status;
   }
@@ -74,8 +83,7 @@ export function computeEquipmentStatus(item: Equipment, now: Date = new Date()):
     return 'Overdue';
   }
 
-  // Flag approaching inspections (within 3 days or never inspected yet)
-  if (!item.lastCheckDate || daysRemaining <= 3) {
+  if (!item.lastCheckDate || daysRemaining <= warningDaysBeforeDue) {
     return 'Needs Check';
   }
 
@@ -116,7 +124,7 @@ export function getStatusTextClass(status: EquipmentStatus | CheckOutcome): stri
   }
 }
 
-export function getTypeLabel(type: EquipmentType | string): string {
+export function getLegacyTypeLabel(type?: EquipmentType | string): string {
   switch (type) {
     case 'Vehicle':
       return 'Vozidlo';
@@ -129,7 +137,7 @@ export function getTypeLabel(type: EquipmentType | string): string {
     case 'Other':
       return 'Jiné';
     default:
-      return type;
+      return 'Ostatní';
   }
 }
 
@@ -154,11 +162,48 @@ export function formatRelativeDue(isoDate: string | null, now: Date = new Date()
   return `Za ${days} dní`;
 }
 
-export function exportInventoryToCsv(items: Equipment[], stationName: string): void {
+export function formatIntervalDays(days: number): string {
+  if (days <= 0) return 'Dle použití';
+  if (days === 1) return '1 den';
+  if (days >= 2 && days <= 4) return `${days} dny`;
+  return `${days} dní`;
+}
+
+export function formatTaskPrimaryInterval(
+  task: Pick<PeriodicalCheckTask, 'intervalDays' | 'afterEachUsage' | 'intervalLabel'>
+): string | null {
+  if (task.intervalDays > 0) {
+    return formatIntervalDays(task.intervalDays);
+  }
+  if (task.intervalLabel === 'Před použitím') {
+    return 'Před použitím';
+  }
+  if (task.afterEachUsage) {
+    return null;
+  }
+  return task.intervalLabel || 'Před použitím';
+}
+
+export function formatTaskSchedule(
+  task: Pick<PeriodicalCheckTask, 'intervalDays' | 'afterEachUsage' | 'intervalLabel'>
+): string {
+  const primary = formatTaskPrimaryInterval(task);
+  if (primary && task.afterEachUsage) return `${primary} · Po použití`;
+  if (task.afterEachUsage) return 'Po použití';
+  return primary ?? 'Dle použití';
+}
+
+export function exportInventoryToCsv(
+  items: Equipment[],
+  stationName: string,
+  categoryMap: Record<string, EquipmentCategory>,
+  modelMap: Record<string, GlobalEquipmentModel>
+): void {
   const headers = [
     'ID',
     'Název',
-    'Typ',
+    'Kategorie',
+    'Globální model',
     'Umístění',
     'Stav',
     'Interval (dny)',
@@ -178,7 +223,8 @@ export function exportInventoryToCsv(items: Equipment[], stationName: string): v
   const rows = items.map((item) => [
     item.id,
     item.name,
-    getTypeLabel(item.type),
+    categoryMap[item.categoryId]?.name ?? getLegacyTypeLabel(item.type),
+    modelMap[item.modelId]?.name ?? '—',
     item.location,
     getStatusLabel(item.status),
     item.maintenanceFrequency,

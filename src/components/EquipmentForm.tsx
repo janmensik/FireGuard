@@ -1,15 +1,42 @@
-import React, { useState } from 'react';
-import { AlertCircle, ArrowLeft, RefreshCw, Trash2 } from 'lucide-react';
-import { Equipment, EquipmentFormData, EquipmentType } from '../types';
-import { generateEquipmentId, isValidEquipmentId, sanitizeEquipmentId } from '../utils';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckSquare,
+  MapPin,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+import {
+  Equipment,
+  EquipmentCategory,
+  EquipmentFormData,
+  GlobalEquipmentModel,
+} from '../types';
+import {
+  formatIntervalDays,
+  formatTaskPrimaryInterval,
+  generateEquipmentId,
+  isValidEquipmentId,
+  sanitizeEquipmentId,
+} from '../utils';
 
 interface EquipmentFormProps {
   initialData?: Equipment;
   initialId?: string;
   existingIds: string[];
+  categories: EquipmentCategory[];
+  models: GlobalEquipmentModel[];
+  stationLocations: string[];
+  isAdmin: boolean;
   onSubmit: (data: EquipmentFormData) => void;
   onCancel: () => void;
   onDelete?: (item: Equipment) => void;
+  onEditModelInCatalog?: (modelId: string) => void;
+  onManageLocations?: () => void;
 }
 
 const INTERVAL_PRESETS = [
@@ -21,26 +48,143 @@ const INTERVAL_PRESETS = [
   { label: '365 dní', days: 365 },
 ];
 
+const NEW_MODEL_SENTINEL = '__CREATE_NEW_MODEL__';
+
 const EquipmentForm: React.FC<EquipmentFormProps> = ({
   initialData,
   initialId,
   existingIds,
+  categories,
+  models,
+  stationLocations,
+  isAdmin,
   onSubmit,
   onCancel,
   onDelete,
+  onEditModelInCatalog,
+  onManageLocations,
 }) => {
+  const defaultCategoryId = initialData?.categoryId || categories[0]?.id || '';
+  const initialModelsForCat = models.filter((m) => m.categoryId === defaultCategoryId);
+  const defaultModelId =
+    initialData?.modelId || initialModelsForCat[0]?.id || NEW_MODEL_SENTINEL;
+
+  const initialCat = categories.find((c) => c.id === defaultCategoryId);
+  const initialMod = models.find((m) => m.id === defaultModelId);
+
   const [id, setId] = useState(
     initialData?.id ||
       (initialId && isValidEquipmentId(initialId) ? initialId : generateEquipmentId(existingIds))
   );
-  const [name, setName] = useState(initialData?.name || '');
-  const [type, setType] = useState<EquipmentType>(initialData?.type || 'Tool');
-  const [location, setLocation] = useState(initialData?.location || '');
+  const [categoryId, setCategoryId] = useState(defaultCategoryId);
+  const [modelSelection, setModelSelection] = useState(defaultModelId);
+  const [newModelName, setNewModelName] = useState('');
+  const [newModelManufacturer, setNewModelManufacturer] = useState('');
+  const [name, setName] = useState(initialData?.name || initialMod?.name || '');
+  const [nameWasEditedManually, setNameWasEditedManually] = useState(Boolean(initialData));
+  const [location, setLocation] = useState(
+    initialData?.location || stationLocations[0] || ''
+  );
   const [frequencyInput, setFrequencyInput] = useState(
-    String(initialData?.maintenanceFrequency ?? 30)
+    String(
+      initialData?.maintenanceFrequency ??
+        initialMod?.checkIntervalDays ??
+        initialCat?.defaultCheckIntervalDays ??
+        30
+    )
   );
   const [notes, setNotes] = useState(initialData?.notes || '');
   const [error, setError] = useState<string | null>(null);
+
+  const selectedCategory = useMemo(
+    () => categories.find((c) => c.id === categoryId) || null,
+    [categories, categoryId]
+  );
+
+  const categoryModels = useMemo(
+    () =>
+      models
+        .filter((m) => m.categoryId === categoryId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'cs')),
+    [models, categoryId]
+  );
+
+  const isCreatingNewModel = modelSelection === NEW_MODEL_SENTINEL;
+
+  const selectedModel = useMemo(
+    () => (isCreatingNewModel ? null : models.find((m) => m.id === modelSelection) || null),
+    [isCreatingNewModel, models, modelSelection]
+  );
+
+  const previewTasks = selectedModel
+    ? selectedModel.periodicalChecks
+    : selectedCategory?.defaultTasks ?? [];
+
+  const locationOptions = useMemo(() => {
+    const list = stationLocations.filter((loc) => loc.trim().length > 0);
+    const current = location.trim();
+    const hasCurrent =
+      current.length > 0 &&
+      list.some((loc) => loc.trim().toLowerCase() === current.toLowerCase());
+    return {
+      configured: list,
+      legacyCurrent: current && !hasCurrent ? current : null,
+    };
+  }, [stationLocations, location]);
+
+  const handleCategoryChange = (nextCategoryId: string) => {
+    setCategoryId(nextCategoryId);
+    setError(null);
+    const nextCat = categories.find((c) => c.id === nextCategoryId);
+    const nextModels = models
+      .filter((m) => m.categoryId === nextCategoryId)
+      .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+
+    if (nextModels.length > 0) {
+      const firstModel = nextModels[0];
+      setModelSelection(firstModel.id);
+      setFrequencyInput(String(firstModel.checkIntervalDays));
+      if (!nameWasEditedManually) {
+        setName(firstModel.name);
+      }
+    } else {
+      setModelSelection(NEW_MODEL_SENTINEL);
+      setFrequencyInput(String(nextCat?.defaultCheckIntervalDays ?? 30));
+      if (!nameWasEditedManually) {
+        setName('');
+      }
+    }
+  };
+
+  const handleModelChange = (nextModelValue: string) => {
+    setModelSelection(nextModelValue);
+    setError(null);
+
+    if (nextModelValue === NEW_MODEL_SENTINEL) {
+      if (selectedCategory) {
+        setFrequencyInput(String(selectedCategory.defaultCheckIntervalDays));
+      }
+      if (!nameWasEditedManually) {
+        setName(newModelName);
+      }
+      return;
+    }
+
+    const chosen = models.find((m) => m.id === nextModelValue);
+    if (chosen) {
+      setFrequencyInput(String(chosen.checkIntervalDays));
+      if (!nameWasEditedManually) {
+        setName(chosen.name);
+      }
+    }
+  };
+
+  const handleNewModelNameChange = (val: string) => {
+    setNewModelName(val);
+    if (!nameWasEditedManually) {
+      setName(val);
+    }
+  };
 
   const handleGenerateId = () => {
     setId(generateEquipmentId(existingIds));
@@ -65,9 +209,20 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       return;
     }
 
-    const trimmedName = name.trim();
+    if (!categoryId) {
+      setError('Vyberte kategorii vybavení.');
+      return;
+    }
+
+    const trimmedNewModelName = newModelName.trim();
+    if (isCreatingNewModel && !trimmedNewModelName) {
+      setError('Zadejte přesný název nového modelu (např. ECHO CS-281WES).');
+      return;
+    }
+
+    const trimmedName = (name.trim() || trimmedNewModelName).trim();
     if (!trimmedName) {
-      setError('Vyplňte název vybavení.');
+      setError('Vyplňte název / označení kusu.');
       return;
     }
 
@@ -86,7 +241,10 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     onSubmit({
       id: normalizedId,
       name: trimmedName,
-      type,
+      categoryId,
+      modelId: isCreatingNewModel ? '' : modelSelection,
+      newModelName: isCreatingNewModel ? trimmedNewModelName : undefined,
+      newModelManufacturer: isCreatingNewModel ? newModelManufacturer.trim() || undefined : undefined,
       location: trimmedLocation,
       maintenanceFrequency: parsedFrequency,
       notes: notes.trim(),
@@ -94,7 +252,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   };
 
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="mx-auto max-w-3xl">
       <button
         type="button"
         onClick={onCancel}
@@ -110,9 +268,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             {initialData ? 'Upravit vybavení' : 'Přidat nové vybavení'}
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            {initialData
-              ? 'Změna intervalu údržby automaticky přepočítá termín příští kontroly.'
-              : 'Zadejte údaje o technickém prostředku. Kód ID se použije pro QR štítek.'}
+            Vyberte kategorii a přesný model z globálního katalogu, nebo založte nový model s výchozími periodickými kontrolami.
           </p>
         </div>
 
@@ -126,11 +282,192 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-5">
+        <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+          {/* Section 1: Category & Global Model */}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="eq-category" className="block text-sm font-medium text-slate-700">
+                  Typ / kategorie vybavení
+                </label>
+                <select
+                  id="eq-category"
+                  value={categoryId}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                >
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name} (výchozí {formatIntervalDays(cat.defaultCheckIntervalDays)})
+                    </option>
+                  ))}
+                </select>
+                {selectedCategory && (
+                  <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                    Výchozí pro typ: kontrola každých {formatIntervalDays(selectedCategory.defaultCheckIntervalDays)} ·{' '}
+                    {selectedCategory.defaultTasks.length} kontrolních bodů
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="eq-model" className="block text-sm font-medium text-slate-700">
+                  Přesný model (globální seznam)
+                </label>
+                <select
+                  id="eq-model"
+                  value={modelSelection}
+                  onChange={(e) => handleModelChange(e.target.value)}
+                  className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                >
+                  {categoryModels.map((mod) => (
+                    <option key={mod.id} value={mod.id}>
+                      {mod.name} ({formatIntervalDays(mod.checkIntervalDays)})
+                    </option>
+                  ))}
+                  <option value={NEW_MODEL_SENTINEL}>+ Vytvořit nový model v této kategorii...</option>
+                </select>
+                <div className="mt-1 flex items-center justify-between gap-2 text-xs">
+                  {!isCreatingNewModel ? (
+                    <button
+                      type="button"
+                      onClick={() => handleModelChange(NEW_MODEL_SENTINEL)}
+                      className="inline-flex items-center gap-1 font-medium text-red-600 hover:text-red-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Model není v seznamu? Přidat nový</span>
+                    </button>
+                  ) : (
+                    <span className="text-slate-500">
+                      Vytvoří se globální položka pod typem {selectedCategory?.name}
+                    </span>
+                  )}
+
+                  {selectedModel && isAdmin && onEditModelInCatalog && (
+                    <button
+                      type="button"
+                      onClick={() => onEditModelInCatalog(selectedModel.id)}
+                      className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      <span>Upravit model</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Inline New Global Model Creation */}
+            {isCreatingNewModel && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Nový globální model v kategorii {selectedCategory?.name}
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    Zdědí výchozí interval a kontroly kategorie
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="new-model-name"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Přesný název modelu *
+                    </label>
+                    <input
+                      id="new-model-name"
+                      type="text"
+                      value={newModelName}
+                      onChange={(e) => handleNewModelNameChange(e.target.value)}
+                      placeholder="např. ECHO CS-281WES"
+                      required
+                      className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="new-model-mfr"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Výrobce (volitelné)
+                    </label>
+                    <input
+                      id="new-model-mfr"
+                      type="text"
+                      value={newModelManufacturer}
+                      onChange={(e) => setNewModelManufacturer(e.target.value)}
+                      placeholder="např. ECHO"
+                      className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
+                  Po uložení vznikne globální položka modelu v katalogu. Správce (Admin) k ní poté může doplnit přesné periodické kontroly a údržbu platné pro všechny kusy tohoto modelu.
+                </p>
+              </div>
+            )}
+
+            {/* Preview of Periodical Checks & Maintenance for chosen model/category */}
+            {previewTasks.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <CheckSquare className="h-3.5 w-3.5 text-slate-500" />
+                    <span>
+                      {selectedModel
+                        ? `Předepsané kontroly pro ${selectedModel.name}`
+                        : `Výchozí kontroly pro typ ${selectedCategory?.name}`}
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {previewTasks.length} úkonů
+                  </span>
+                </div>
+                <ul className="mt-2.5 space-y-1.5 text-xs text-slate-600">
+                  {previewTasks.map((task) => {
+                    const primaryInterval = formatTaskPrimaryInterval(task);
+                    return (
+                      <li key={task.id} className="space-y-0.5">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <span className="truncate font-medium text-slate-700">{task.title}</span>
+                          <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                            {task.kind === 'maintenance' ? 'Údržba' : 'Kontrola'}
+                            {primaryInterval ? ` · ${primaryInterval}` : ''}
+                            {task.afterEachUsage && (
+                              <>
+                                {' '}
+                                ·{' '}
+                                <span className="font-sans font-semibold text-amber-700">
+                                  Po použití
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        {task.performedByRole && (
+                          <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                            <UserCheck className="h-3 w-3 shrink-0" />
+                            <span>Provádí: {task.performedByRole}</span>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          <hr className="border-slate-100" />
+
+          {/* Section 2: Station Instance Details */}
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <div>
               <label htmlFor="eq-id" className="block text-sm font-medium text-slate-700">
-                ID vybavení (6 znaků)
+                ID kusu / QR kód (6 znaků)
               </label>
               <div className="mt-1.5 flex gap-2">
                 <input
@@ -152,63 +489,71 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                   <RefreshCw className="h-4 w-4" />
                 </button>
               </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Můžete upravit tak, aby odpovídalo fyzickému štítku.
-              </p>
             </div>
 
             <div>
-              <label htmlFor="eq-type" className="block text-sm font-medium text-slate-700">
-                Kategorie
+              <label htmlFor="eq-name" className="block text-sm font-medium text-slate-700">
+                Označení kusu na stanici
               </label>
-              <select
-                id="eq-type"
-                value={type}
-                onChange={(e) => setType(e.target.value as EquipmentType)}
-                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-              >
-                <option value="Vehicle">Vozidlo</option>
-                <option value="Personal">Osobní výstroj</option>
-                <option value="Tool">Nářadí</option>
-                <option value="Medical">Zdravotnické vybavení</option>
-                <option value="Other">Jiné</option>
-              </select>
+              <input
+                id="eq-name"
+                type="text"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setNameWasEditedManually(true);
+                }}
+                placeholder="např. ECHO CS-281WES #1"
+                required
+                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+              />
             </div>
           </div>
 
           <div>
-            <label htmlFor="eq-name" className="block text-sm font-medium text-slate-700">
-              Název a označení
-            </label>
-            <input
-              id="eq-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="např. Dýchací přístroj Dräger #4"
-              required
-              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="eq-location" className="block text-sm font-medium text-slate-700">
-              Umístění na stanici / ve vozidle
-            </label>
-            <input
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <label htmlFor="eq-location" className="block text-sm font-medium text-slate-700">
+                Umístění na stanici / ve vozidle
+              </label>
+              {isAdmin && onManageLocations && (
+                <button
+                  type="button"
+                  onClick={onManageLocations}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 transition-colors hover:text-red-600"
+                >
+                  <MapPin className="h-3.5 w-3.5" />
+                  <span>Upravit seznam umístění</span>
+                </button>
+              )}
+            </div>
+            <select
               id="eq-location"
-              type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              placeholder="např. CAS 20 · Levý boční prostor"
               required
-              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-            />
+              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+            >
+              {!location && (
+                <option value="" disabled>
+                  Vyberte umístění...
+                </option>
+              )}
+              {locationOptions.configured.map((loc) => (
+                <option key={loc} value={loc}>
+                  {loc}
+                </option>
+              ))}
+              {locationOptions.legacyCurrent && (
+                <option value={locationOptions.legacyCurrent}>
+                  {locationOptions.legacyCurrent} (původní)
+                </option>
+              )}
+            </select>
           </div>
 
           <div>
             <label htmlFor="eq-freq" className="block text-sm font-medium text-slate-700">
-              Interval pravidelné kontroly (dny)
+              Interval pravidelné kontroly tohoto kusu (dny)
             </label>
             <input
               id="eq-freq"
@@ -244,14 +589,14 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
 
           <div>
             <label htmlFor="eq-notes" className="block text-sm font-medium text-slate-700">
-              Poznámky a specifikace
+              Poznámky ke konkrétnímu kusu
             </label>
             <textarea
               id="eq-notes"
               rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Sériové číslo, specifické požadavky na revizi nebo umístění příslušenství..."
+              placeholder="Sériové číslo kusu, datum nákupu nebo specifické poznámky..."
               className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
             />
           </div>

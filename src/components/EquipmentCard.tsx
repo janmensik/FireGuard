@@ -3,14 +3,18 @@ import { ClipboardCheck, History, Pencil, QrCode } from 'lucide-react';
 import { Equipment } from '../types';
 import {
   formatCzechDate,
+  formatIntervalDays,
   formatRelativeDue,
   getStatusLabel,
   getStatusTextClass,
-  getTypeLabel,
 } from '../utils';
 
 interface EquipmentCardProps {
   item: Equipment;
+  categoryName: string;
+  modelName?: string;
+  selected?: boolean;
+  onToggleSelect?: (id: string) => void;
   onEdit: (item: Equipment) => void;
   onCheck: (item: Equipment) => void;
   onHistory: (item: Equipment) => void;
@@ -19,21 +23,52 @@ interface EquipmentCardProps {
 
 const EquipmentCard: React.FC<EquipmentCardProps> = ({
   item,
+  categoryName,
+  modelName,
+  selected = false,
+  onToggleSelect,
   onEdit,
   onCheck,
   onHistory,
   onShowQr,
 }) => {
   return (
-    <article className="rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300">
+    <article
+      className={`rounded-xl border p-4 transition-colors ${
+        selected
+          ? 'border-red-300 bg-red-50/25'
+          : 'border-slate-200 bg-white hover:border-slate-300'
+      }`}
+    >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-xs text-slate-500">
-            <span className="font-mono font-semibold text-slate-800 tabular-nums">{item.id}</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">{getTypeLabel(item.type)}</span>
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          {onToggleSelect && (
+            <label className="mt-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center">
+              <input
+                type="checkbox"
+                checked={selected}
+                onChange={() => onToggleSelect(item.id)}
+                aria-label={`Vybrat ${item.name}`}
+                className="h-4 w-4 rounded border-slate-300 accent-red-600"
+              />
+            </label>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+              <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                {item.id}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{categoryName}</span>
+              {modelName && modelName !== item.name && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate text-slate-700">{modelName}</span>
+                </>
+              )}
+            </div>
+            <h3 className="mt-1 truncate text-base font-semibold text-slate-900">{item.name}</h3>
           </div>
-          <h3 className="mt-1 truncate text-base font-semibold text-slate-900">{item.name}</h3>
         </div>
         <span
           className={`shrink-0 whitespace-nowrap text-xs font-semibold ${getStatusTextClass(item.status)}`}
@@ -44,6 +79,8 @@ const EquipmentCard: React.FC<EquipmentCardProps> = ({
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
         <span>{item.location}</span>
+        <span aria-hidden="true">·</span>
+        <span className="tabular-nums">Interval {formatIntervalDays(item.maintenanceFrequency)}</span>
         <span aria-hidden="true">·</span>
         <span className="tabular-nums">
           Další kontrola: {formatCzechDate(item.nextCheckDate, 'd. M. yyyy')} (
