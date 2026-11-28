@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express, { type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   DomainError,
@@ -389,6 +388,7 @@ async function startServer() {
   // --- Frontend Serving (Vite dev middleware or static dist build) ---
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
