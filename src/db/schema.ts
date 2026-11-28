@@ -28,6 +28,17 @@ export const stations = pgTable('stations', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const stationLocations = pgTable('station_locations', {
+  id: text('id').primaryKey(),
+  stationId: text('station_id')
+    .references(() => stations.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
@@ -72,6 +83,8 @@ export const equipment = pgTable('equipment', {
     .references(() => stations.id, { onDelete: 'cascade' })
     .notNull(),
   name: text('name').notNull(),
+  inventoryNumber: text('inventory_number'),
+  serialNumber: text('serial_number'),
   categoryId: text('category_id')
     .references(() => equipmentCategories.id, { onDelete: 'restrict' })
     .notNull(),
@@ -81,6 +94,9 @@ export const equipment = pgTable('equipment', {
   lastCheckDate: timestamp('last_check_date'),
   nextCheckDate: timestamp('next_check_date'),
   maintenanceFrequency: integer('maintenance_frequency').notNull().default(30),
+  locationId: text('location_id').references(() => stationLocations.id, {
+    onDelete: 'set null',
+  }),
   location: text('location').notNull().default(''),
   status: text('status').$type<EquipmentStatus>().notNull().default('Good'),
   notes: text('notes').notNull().default(''),
@@ -109,8 +125,17 @@ export const maintenanceLogs = pgTable('maintenance_logs', {
 
 export const stationsRelations = relations(stations, ({ many }) => ({
   users: many(users),
+  locations: many(stationLocations),
   equipment: many(equipment),
   maintenanceLogs: many(maintenanceLogs),
+}));
+
+export const stationLocationsRelations = relations(stationLocations, ({ one, many }) => ({
+  station: one(stations, {
+    fields: [stationLocations.stationId],
+    references: [stations.id],
+  }),
+  equipment: many(equipment),
 }));
 
 export const usersRelations = relations(users, ({ one, many }) => ({
@@ -138,6 +163,10 @@ export const equipmentRelations = relations(equipment, ({ one, many }) => ({
   station: one(stations, {
     fields: [equipment.stationId],
     references: [stations.id],
+  }),
+  stationLocation: one(stationLocations, {
+    fields: [equipment.locationId],
+    references: [stationLocations.id],
   }),
   category: one(equipmentCategories, {
     fields: [equipment.categoryId],

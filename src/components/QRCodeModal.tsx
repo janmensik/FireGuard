@@ -105,6 +105,15 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
             {equipment.id}
           </div>
           <div className="mt-1 text-sm font-semibold text-slate-900">{equipment.name}</div>
+          {(equipment.inventoryNumber || equipment.serialNumber) && (
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-600">
+              {equipment.inventoryNumber && <span>ev.č. {equipment.inventoryNumber}</span>}
+              {equipment.inventoryNumber && equipment.serialNumber && (
+                <span aria-hidden="true">·</span>
+              )}
+              {equipment.serialNumber && <span>v.č. {equipment.serialNumber}</span>}
+            </div>
+          )}
           <div className="mt-1 text-xs text-slate-500">
             {categoryName || 'Vybavení'}
             {modelName && modelName !== equipment.name ? ` · ${modelName}` : ''}
@@ -212,12 +221,24 @@ export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
                   />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="font-mono text-sm font-semibold tracking-wider text-slate-900 tabular-nums">
-                    {item.id}
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-mono text-sm font-semibold tracking-wider text-slate-900 tabular-nums">
+                      {item.id}
+                    </span>
+                    {item.inventoryNumber && (
+                      <span className="truncate font-mono text-[11px] text-slate-600">
+                        ev.č. {item.inventoryNumber}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-0.5 truncate text-sm font-semibold text-slate-900">
                     {item.name}
                   </div>
+                  {item.serialNumber && (
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                      v.č. {item.serialNumber}
+                    </div>
+                  )}
                   <div className="mt-0.5 truncate text-xs text-slate-500">
                     {cat?.name ?? 'Vybavení'}
                     {model && model.name !== item.name ? ` · ${model.name}` : ''}

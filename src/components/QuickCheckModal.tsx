@@ -53,6 +53,8 @@ const QuickCheckModal: React.FC<QuickCheckModalProps> = ({
         return (
           item.name.toLowerCase().includes(q) ||
           item.id.toLowerCase().includes(q) ||
+          (item.inventoryNumber?.toLowerCase().includes(q) ?? false) ||
+          (item.serialNumber?.toLowerCase().includes(q) ?? false) ||
           item.location.toLowerCase().includes(q) ||
           catName.includes(q) ||
           modName.includes(q)
@@ -112,7 +114,7 @@ const QuickCheckModal: React.FC<QuickCheckModalProps> = ({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Hledat název, model, ID nebo umístění..."
+              placeholder="Hledat název, model, ID, ev.č., výr. č. nebo umístění..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2.5 pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:bg-white focus:ring-2 focus:ring-red-600/15 focus:outline-none"
             />
           </div>
@@ -161,6 +163,16 @@ const QuickCheckModal: React.FC<QuickCheckModalProps> = ({
                         <span className="font-mono font-semibold text-slate-700 tabular-nums">
                           {item.id}
                         </span>
+                        {item.inventoryNumber && (
+                          <>
+                            <span className="text-slate-300" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-slate-600">
+                              ev.č. {item.inventoryNumber}
+                            </span>
+                          </>
+                        )}
                         <span className="text-slate-300" aria-hidden="true">
                           ·
                         </span>
@@ -179,6 +191,7 @@ const QuickCheckModal: React.FC<QuickCheckModalProps> = ({
                       </div>
                       <div className="truncate text-xs text-slate-500">
                         {item.location} · {cat?.name ?? 'Ostatní'}
+                        {item.serialNumber ? ` · Výr. č.: ${item.serialNumber}` : ''}
                       </div>
                     </div>
                     <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />

@@ -58,6 +58,12 @@ const EquipmentCard: React.FC<EquipmentCardProps> = ({
               <span className="font-mono font-semibold text-slate-800 tabular-nums">
                 {item.id}
               </span>
+              {item.inventoryNumber && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-slate-600">ev.č. {item.inventoryNumber}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span className="truncate">{categoryName}</span>
               {modelName && modelName !== item.name && (
@@ -68,6 +74,11 @@ const EquipmentCard: React.FC<EquipmentCardProps> = ({
               )}
             </div>
             <h3 className="mt-1 truncate text-base font-semibold text-slate-900">{item.name}</h3>
+            {item.serialNumber && (
+              <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                Výr. č.: {item.serialNumber}
+              </p>
+            )}
           </div>
         </div>
         <span

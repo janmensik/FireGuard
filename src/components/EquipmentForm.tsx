@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckSquare,
+  Copy,
   MapPin,
   Plus,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
   EquipmentCategory,
   EquipmentFormData,
   GlobalEquipmentModel,
+  StationLocation,
 } from '../types';
 import {
   formatIntervalDays,
@@ -26,15 +28,17 @@ import {
 
 interface EquipmentFormProps {
   initialData?: Equipment;
+  duplicateFrom?: Equipment;
   initialId?: string;
   existingIds: string[];
   categories: EquipmentCategory[];
   models: GlobalEquipmentModel[];
-  stationLocations: string[];
+  stationLocations: StationLocation[];
   isAdmin: boolean;
   onSubmit: (data: EquipmentFormData) => void;
   onCancel: () => void;
   onDelete?: (item: Equipment) => void;
+  onDuplicate?: (item: Equipment) => void;
   onEditModelInCatalog?: (modelId: string) => void;
   onManageLocations?: () => void;
 }
@@ -52,6 +56,7 @@ const NEW_MODEL_SENTINEL = '__CREATE_NEW_MODEL__';
 
 const EquipmentForm: React.FC<EquipmentFormProps> = ({
   initialData,
+  duplicateFrom,
   initialId,
   existingIds,
   categories,
@@ -61,13 +66,15 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   onSubmit,
   onCancel,
   onDelete,
+  onDuplicate,
   onEditModelInCatalog,
   onManageLocations,
 }) => {
-  const defaultCategoryId = initialData?.categoryId || categories[0]?.id || '';
+  const sourceItem = initialData ?? duplicateFrom;
+  const defaultCategoryId = sourceItem?.categoryId || categories[0]?.id || '';
   const initialModelsForCat = models.filter((m) => m.categoryId === defaultCategoryId);
   const defaultModelId =
-    initialData?.modelId || initialModelsForCat[0]?.id || NEW_MODEL_SENTINEL;
+    sourceItem?.modelId || initialModelsForCat[0]?.id || NEW_MODEL_SENTINEL;
 
   const initialCat = categories.find((c) => c.id === defaultCategoryId);
   const initialMod = models.find((m) => m.id === defaultModelId);
@@ -80,20 +87,40 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   const [modelSelection, setModelSelection] = useState(defaultModelId);
   const [newModelName, setNewModelName] = useState('');
   const [newModelManufacturer, setNewModelManufacturer] = useState('');
-  const [name, setName] = useState(initialData?.name || initialMod?.name || '');
-  const [nameWasEditedManually, setNameWasEditedManually] = useState(Boolean(initialData));
-  const [location, setLocation] = useState(
-    initialData?.location || stationLocations[0] || ''
-  );
+  const [name, setName] = useState(sourceItem?.name || initialMod?.name || '');
+  const [nameWasEditedManually, setNameWasEditedManually] = useState(Boolean(sourceItem));
+  // Intentionally leave Evidenční číslo and Výrobní číslo empty when creating a copy
+  const [inventoryNumber, setInventoryNumber] = useState(initialData?.inventoryNumber || '');
+  const [serialNumber, setSerialNumber] = useState(initialData?.serialNumber || '');
+  const resolvedInitialLocationId = (() => {
+    if (
+      sourceItem?.locationId &&
+      stationLocations.some((loc) => loc.id === sourceItem.locationId)
+    ) {
+      return sourceItem.locationId;
+    }
+    if (sourceItem?.location) {
+      const byName = stationLocations.find(
+        (loc) => loc.name.trim().toLowerCase() === sourceItem.location.trim().toLowerCase()
+      );
+      if (byName) return byName.id;
+      return '__LEGACY__';
+    }
+    return stationLocations[0]?.id || '';
+  })();
+
+  const [locationId, setLocationId] = useState(resolvedInitialLocationId);
+  const legacyLocationName =
+    resolvedInitialLocationId === '__LEGACY__' ? sourceItem?.location?.trim() || '' : '';
   const [frequencyInput, setFrequencyInput] = useState(
     String(
-      initialData?.maintenanceFrequency ??
+      sourceItem?.maintenanceFrequency ??
         initialMod?.checkIntervalDays ??
         initialCat?.defaultCheckIntervalDays ??
         30
     )
   );
-  const [notes, setNotes] = useState(initialData?.notes || '');
+  const [notes, setNotes] = useState(sourceItem?.notes || '');
   const [error, setError] = useState<string | null>(null);
 
   const selectedCategory = useMemo(
@@ -119,18 +146,6 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   const previewTasks = selectedModel
     ? selectedModel.periodicalChecks
     : selectedCategory?.defaultTasks ?? [];
-
-  const locationOptions = useMemo(() => {
-    const list = stationLocations.filter((loc) => loc.trim().length > 0);
-    const current = location.trim();
-    const hasCurrent =
-      current.length > 0 &&
-      list.some((loc) => loc.trim().toLowerCase() === current.toLowerCase());
-    return {
-      configured: list,
-      legacyCurrent: current && !hasCurrent ? current : null,
-    };
-  }, [stationLocations, location]);
 
   const handleCategoryChange = (nextCategoryId: string) => {
     setCategoryId(nextCategoryId);
@@ -226,9 +241,12 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       return;
     }
 
-    const trimmedLocation = location.trim();
-    if (!trimmedLocation) {
-      setError('Vyplňte umístění vybavení.');
+    const selectedLocationObj = stationLocations.find((loc) => loc.id === locationId);
+    const resolvedLocationName =
+      selectedLocationObj?.name.trim() ||
+      (locationId === '__LEGACY__' ? legacyLocationName : '');
+    if (!resolvedLocationName) {
+      setError('Vyberte umístění vybavení.');
       return;
     }
 
@@ -241,11 +259,14 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     onSubmit({
       id: normalizedId,
       name: trimmedName,
+      inventoryNumber: inventoryNumber.trim() || undefined,
+      serialNumber: serialNumber.trim() || undefined,
       categoryId,
       modelId: isCreatingNewModel ? '' : modelSelection,
       newModelName: isCreatingNewModel ? trimmedNewModelName : undefined,
       newModelManufacturer: isCreatingNewModel ? newModelManufacturer.trim() || undefined : undefined,
-      location: trimmedLocation,
+      locationId: selectedLocationObj ? selectedLocationObj.id : null,
+      location: resolvedLocationName,
       maintenanceFrequency: parsedFrequency,
       notes: notes.trim(),
     });
@@ -265,10 +286,16 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="border-b border-slate-100 pb-5">
           <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            {initialData ? 'Upravit vybavení' : 'Přidat nové vybavení'}
+            {initialData
+              ? 'Upravit vybavení'
+              : duplicateFrom
+                ? 'Přidat nové vybavení (kopie)'
+                : 'Přidat nové vybavení'}
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Vyberte kategorii a přesný model z globálního katalogu, nebo založte nový model s výchozími periodickými kontrolami.
+            {duplicateFrom && !initialData
+              ? `Předvyplněno podle položky „${duplicateFrom.name}“ (${duplicateFrom.id}). Doplňte případně ev.č. a výrobní číslo — nový kus se uloží až po kliknutí na „Přidat do inventáře“.`
+              : 'Vyberte kategorii a přesný model z globálního katalogu, nebo založte nový model s výchozími periodickými kontrolami.'}
           </p>
         </div>
 
@@ -508,6 +535,38 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                 className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
               />
             </div>
+
+            <div>
+              <label htmlFor="eq-inventory-number" className="block text-sm font-medium text-slate-700">
+                Evidenční číslo (ev.č.)
+                <span className="ml-1.5 text-xs font-normal text-slate-400">volitelné</span>
+              </label>
+              <input
+                id="eq-inventory-number"
+                type="text"
+                value={inventoryNumber}
+                onChange={(e) => setInventoryNumber(e.target.value)}
+                maxLength={100}
+                placeholder="např. EV-2024-015"
+                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="eq-serial-number" className="block text-sm font-medium text-slate-700">
+                Výrobní číslo
+                <span className="ml-1.5 text-xs font-normal text-slate-400">volitelné</span>
+              </label>
+              <input
+                id="eq-serial-number"
+                type="text"
+                value={serialNumber}
+                onChange={(e) => setSerialNumber(e.target.value)}
+                maxLength={100}
+                placeholder="např. SN 8492014"
+                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div>
@@ -528,25 +587,23 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             </div>
             <select
               id="eq-location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
+              value={locationId}
+              onChange={(e) => setLocationId(e.target.value)}
               required
               className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
             >
-              {!location && (
+              {!locationId && (
                 <option value="" disabled>
                   Vyberte umístění...
                 </option>
               )}
-              {locationOptions.configured.map((loc) => (
-                <option key={loc} value={loc}>
-                  {loc}
+              {stationLocations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name}
                 </option>
               ))}
-              {locationOptions.legacyCurrent && (
-                <option value={locationOptions.legacyCurrent}>
-                  {locationOptions.legacyCurrent} (původní)
-                </option>
+              {legacyLocationName && (
+                <option value="__LEGACY__">{legacyLocationName} (původní)</option>
               )}
             </select>
           </div>
@@ -596,21 +653,35 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
               rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Sériové číslo kusu, datum nákupu nebo specifické poznámky..."
+              placeholder="Datum nákupu, příslušenství nebo specifické poznámky..."
               className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
             />
           </div>
 
           <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
-            {initialData && onDelete ? (
-              <button
-                type="button"
-                onClick={() => onDelete(initialData)}
-                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>Odstranit položku</span>
-              </button>
+            {initialData && (onDelete || onDuplicate) ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {onDelete && (
+                  <button
+                    type="button"
+                    onClick={() => onDelete(initialData)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>Odstranit položku</span>
+                  </button>
+                )}
+                {onDuplicate && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicate(initialData)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    <Copy className="h-4 w-4" />
+                    <span>Vytvořit kopii</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div />
             )}

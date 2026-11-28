@@ -45,6 +45,8 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
         log.notes.toLowerCase().includes(q) ||
         log.equipmentId.toLowerCase().includes(q) ||
         (item?.name.toLowerCase().includes(q) ?? false) ||
+        (item?.inventoryNumber?.toLowerCase().includes(q) ?? false) ||
+        (item?.serialNumber?.toLowerCase().includes(q) ?? false) ||
         (model?.name.toLowerCase().includes(q) ?? false)
       );
     });
@@ -71,8 +73,20 @@ const MaintenanceHistory: React.FC<MaintenanceHistoryProps> = ({
           <p className="mt-1 text-sm text-slate-500">
             {equipment ? (
               <>
-                <span className="font-mono font-semibold text-slate-700">{equipment.id}</span> ·{' '}
-                {categoryMap[equipment.categoryId]?.name ?? 'Ostatní'}
+                <span className="font-mono font-semibold text-slate-700">{equipment.id}</span>
+                {equipment.inventoryNumber ? (
+                  <>
+                    {' '}
+                    · <span className="font-mono text-slate-700">ev.č. {equipment.inventoryNumber}</span>
+                  </>
+                ) : null}
+                {equipment.serialNumber ? (
+                  <>
+                    {' '}
+                    · <span className="font-mono text-slate-600">Výr. č.: {equipment.serialNumber}</span>
+                  </>
+                ) : null}{' '}
+                · {categoryMap[equipment.categoryId]?.name ?? 'Ostatní'}
                 {modelMap[equipment.modelId] ? ` · ${modelMap[equipment.modelId].name}` : ''} ·{' '}
                 {equipment.location} · Záznamů:{' '}
                 <span className="tabular-nums">{logs.length}</span>

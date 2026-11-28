@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Building2, MapPin, Plus, Trash2, User as UserIcon, X } from 'lucide-react';
-import { StationSettings, User } from '../types';
+import { StationLocation, StationSettings, User } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   user: User;
   stationSettings: StationSettings;
+  locationUsageCounts?: Record<string, number>;
   onSave: (payload: {
     userName: string;
     userEmail: string;
@@ -18,6 +19,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   user,
   stationSettings,
+  locationUsageCounts = {},
   onSave,
   onClose,
 }) => {
@@ -29,7 +31,9 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const [warningDaysInput, setWarningDaysInput] = useState(
     String(stationSettings.warningDaysBeforeDue)
   );
-  const [locations, setLocations] = useState<string[]>(stationSettings.locations ?? []);
+  const [locations, setLocations] = useState<StationLocation[]>(
+    stationSettings.locations?.map((loc) => ({ ...loc })) ?? []
+  );
   const [newLocationInput, setNewLocationInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -42,7 +46,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     setStationCode(stationSettings.stationCode);
     setStationAddress(stationSettings.stationAddress);
     setWarningDaysInput(String(stationSettings.warningDaysBeforeDue));
-    setLocations(stationSettings.locations?.length ? [...stationSettings.locations] : []);
+    setLocations(stationSettings.locations?.map((loc) => ({ ...loc })) ?? []);
     setNewLocationInput('');
     setError(null);
   }, [open, user, stationSettings]);
@@ -61,22 +65,32 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleAddLocation = () => {
     const trimmed = newLocationInput.trim();
     if (!trimmed) return;
-    if (locations.some((loc) => loc.trim().toLowerCase() === trimmed.toLowerCase())) {
+    if (locations.some((loc) => loc.name.trim().toLowerCase() === trimmed.toLowerCase())) {
       setError(`Umístění „${trimmed}“ je již v seznamu.`);
       return;
     }
     setError(null);
-    setLocations((prev) => [...prev, trimmed]);
+    setLocations((prev) => [
+      ...prev,
+      {
+        id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        sortOrder: prev.length,
+      },
+    ]);
     setNewLocationInput('');
   };
 
-  const handleUpdateLocation = (index: number, value: string) => {
-    setLocations((prev) => prev.map((loc, idx) => (idx === index ? value : loc)));
+  const handleUpdateLocation = (id: string, value: string) => {
+    setLocations((prev) =>
+      prev.map((loc) => (loc.id === id ? { ...loc, name: value } : loc))
+    );
   };
 
-  const handleRemoveLocation = (index: number) => {
+  const handleRemoveLocation = (id: string) => {
     if (locations.length <= 1) return;
-    setLocations((prev) => prev.filter((_, idx) => idx !== index));
+    if ((locationUsageCounts[id] ?? 0) > 0) return;
+    setLocations((prev) => prev.filter((loc) => loc.id !== id));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -89,18 +103,33 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     const parsedDays = Number.parseInt(warningDaysInput, 10);
 
     // Include any pending typed location if user clicked Save without pressing Add
-    const mergedLocations = newLocationInput.trim()
-      ? [...locations, newLocationInput.trim()]
+    const mergedLocations: StationLocation[] = newLocationInput.trim()
+      ? [
+          ...locations,
+          {
+            id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: newLocationInput.trim(),
+            sortOrder: locations.length,
+          },
+        ]
       : locations;
+
     const seenLocs = new Set<string>();
-    const cleanedLocations: string[] = [];
+    const cleanedLocations: StationLocation[] = [];
     for (const loc of mergedLocations) {
-      const trimmed = loc.trim();
+      const trimmed = loc.name.trim();
       if (!trimmed) continue;
       const key = trimmed.toLowerCase();
-      if (seenLocs.has(key)) continue;
+      if (seenLocs.has(key)) {
+        setError(`Umístění „${trimmed}“ je v seznamu uvedeno vícekrát.`);
+        return;
+      }
       seenLocs.add(key);
-      cleanedLocations.push(trimmed);
+      cleanedLocations.push({
+        id: loc.id.startsWith('new-') ? '' : loc.id,
+        name: trimmed,
+        sortOrder: cleanedLocations.length,
+      });
     }
 
     if (!trimmedName) {
@@ -332,32 +361,45 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Tento seznam se nabízí v rozbalovací nabídce „Umístění na stanici / ve vozidle“ u každé položky vybavení (např. vozidla, člun, sklady nebo garáž).
+                Přejmenování umístění automaticky aktualizuje název u všech přiřazených položek vybavení při zachování stejného ID místa.
               </p>
 
               <div className="space-y-2">
-                {locations.map((loc, index) => (
-                  <div key={index} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={loc}
-                      onChange={(e) => handleUpdateLocation(index, e.target.value)}
-                      placeholder="Název umístění nebo vozidla"
-                      aria-label={`Umístění ${index + 1}`}
-                      className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={locations.length <= 1}
-                      onClick={() => handleRemoveLocation(index)}
-                      title="Odebrat umístění"
-                      aria-label={`Odebrat umístění ${loc || index + 1}`}
-                      className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
+                {locations.map((loc, index) => {
+                  const assignedCount = locationUsageCounts[loc.id] ?? 0;
+                  const cannotDelete = locations.length <= 1 || assignedCount > 0;
+                  return (
+                    <div key={loc.id} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={loc.name}
+                        onChange={(e) => handleUpdateLocation(loc.id, e.target.value)}
+                        placeholder="Název umístění nebo vozidla"
+                        aria-label={`Umístění ${index + 1}`}
+                        className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                      />
+                      {assignedCount > 0 && (
+                        <span className="shrink-0 font-mono text-xs text-slate-500 tabular-nums">
+                          {assignedCount} ks
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={cannotDelete}
+                        onClick={() => handleRemoveLocation(loc.id)}
+                        title={
+                          assignedCount > 0
+                            ? `Nelze odebrat — přiřazeno k ${assignedCount} položkám vybavení`
+                            : 'Odebrat umístění'
+                        }
+                        aria-label={`Odebrat umístění ${loc.name || index + 1}`}
+                        className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="flex gap-2 pt-1">

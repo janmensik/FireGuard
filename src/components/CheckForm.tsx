@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { addDays } from 'date-fns';
+import { addDays, format } from 'date-fns';
 import { ArrowLeft, CheckCircle2, Info, OctagonAlert, UserCheck, Wrench } from 'lucide-react';
 import {
   CheckFormData,
@@ -68,6 +68,9 @@ const CheckForm: React.FC<CheckFormProps> = ({
     [model, category]
   );
 
+  const todayInputValue = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
+
+  const [checkDateInput, setCheckDateInput] = useState(todayInputValue);
   const [performedBy, setPerformedBy] = useState(defaultPerformer);
   const [notes, setNotes] = useState('');
   const [statusAfter, setStatusAfter] = useState<CheckOutcome>('Good');
@@ -75,7 +78,20 @@ const CheckForm: React.FC<CheckFormProps> = ({
     tasks.filter((t) => t.kind === 'check').map((t) => t.title)
   );
 
-  const nextScheduledIso = addDays(new Date(), equipment.maintenanceFrequency).toISOString();
+  const effectiveCheckDate = useMemo(() => {
+    if (!checkDateInput || checkDateInput === todayInputValue) {
+      return new Date();
+    }
+    const [year, month, day] = checkDateInput.split('-').map(Number);
+    if (!year || !month || !day) return new Date();
+    const parsed = new Date(year, month - 1, day, 12, 0, 0, 0);
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  }, [checkDateInput, todayInputValue]);
+
+  const nextScheduledIso = addDays(
+    effectiveCheckDate,
+    equipment.maintenanceFrequency
+  ).toISOString();
   const maintenanceNotes = model?.maintenanceNotes || category?.defaultMaintenanceNotes;
 
   const toggleTask = (title: string) => {
@@ -95,8 +111,13 @@ const CheckForm: React.FC<CheckFormProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedPerformer = performedBy.trim();
-    if (!trimmedPerformer) return;
+    if (!trimmedPerformer || !checkDateInput) return;
+
+    const finalDate =
+      checkDateInput === format(new Date(), 'yyyy-MM-dd') ? new Date() : effectiveCheckDate;
+
     onSubmit({
+      checkDate: finalDate.toISOString(),
       performedBy: trimmedPerformer,
       notes: notes.trim(),
       statusAfter,
@@ -121,6 +142,18 @@ const CheckForm: React.FC<CheckFormProps> = ({
             <span className="font-mono font-semibold text-slate-800 tabular-nums">
               {equipment.id}
             </span>
+            {equipment.inventoryNumber && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-700">ev.č. {equipment.inventoryNumber}</span>
+              </>
+            )}
+            {equipment.serialNumber && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-600">Výr. č.: {equipment.serialNumber}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{category?.name ?? 'Ostatní'}</span>
             {model && (
@@ -234,19 +267,35 @@ const CheckForm: React.FC<CheckFormProps> = ({
             </div>
           )}
 
-          <div>
-            <label htmlFor="check-performer" className="block text-sm font-medium text-slate-700">
-              Kontrolu provedl
-            </label>
-            <input
-              id="check-performer"
-              type="text"
-              value={performedBy}
-              onChange={(e) => setPerformedBy(e.target.value)}
-              placeholder="Jméno a příjmení hasiče"
-              required
-              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-            />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="check-date" className="block text-sm font-medium text-slate-700">
+                Datum kontroly
+              </label>
+              <input
+                id="check-date"
+                type="date"
+                value={checkDateInput}
+                onChange={(e) => setCheckDateInput(e.target.value)}
+                required
+                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="check-performer" className="block text-sm font-medium text-slate-700">
+                Kontrolu provedl
+              </label>
+              <input
+                id="check-performer"
+                type="text"
+                value={performedBy}
+                onChange={(e) => setPerformedBy(e.target.value)}
+                placeholder="Jméno a příjmení hasiče"
+                required
+                className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+              />
+            </div>
           </div>
 
           <fieldset>

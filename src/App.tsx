@@ -110,6 +110,7 @@ export default function App() {
   const [inventory, setInventory] = useState<Equipment[]>([]);
   const [logs, setLogs] = useState<MaintenanceLog[]>([]);
   const [selectedItem, setSelectedItem] = useState<Equipment | null>(null);
+  const [duplicateSource, setDuplicateSource] = useState<Equipment | null>(null);
   const [qrModalItem, setQrModalItem] = useState<Equipment | null>(null);
   const [prefillAddId, setPrefillAddId] = useState<string | undefined>(undefined);
   const [catalogEditModelId, setCatalogEditModelId] = useState<string | null>(null);
@@ -125,12 +126,12 @@ export default function App() {
     stationAddress: '',
     warningDaysBeforeDue: 3,
     locations: [
-      'CAS 30R',
-      'DA (Dopravní automobil)',
-      'Člun',
-      'Stanice · Garáž',
-      'Stanice · Sklad',
-      'Technický přívěs',
+      { id: 'loc-cas-30r', name: 'CAS 30R', sortOrder: 0 },
+      { id: 'loc-da', name: 'DA (Dopravní automobil)', sortOrder: 1 },
+      { id: 'loc-boat', name: 'Člun', sortOrder: 2 },
+      { id: 'loc-garage', name: 'Stanice · Garáž', sortOrder: 3 },
+      { id: 'loc-storage', name: 'Stanice · Sklad', sortOrder: 4 },
+      { id: 'loc-trailer', name: 'Technický přívěs', sortOrder: 5 },
     ],
   });
   const [searchTerm, setSearchTerm] = useState('');
@@ -567,6 +568,8 @@ export default function App() {
         return (
           item.name.toLowerCase().includes(q) ||
           item.id.toLowerCase().includes(q) ||
+          (item.inventoryNumber?.toLowerCase().includes(q) ?? false) ||
+          (item.serialNumber?.toLowerCase().includes(q) ?? false) ||
           item.location.toLowerCase().includes(q) ||
           catName.includes(q) ||
           modName.includes(q) ||
@@ -684,7 +687,16 @@ export default function App() {
   const openAddView = (initialId?: string) => {
     setPrefillAddId(initialId);
     setSelectedItem(null);
+    setDuplicateSource(null);
     setView('add');
+  };
+
+  const openDuplicateView = (item: Equipment) => {
+    setPrefillAddId(undefined);
+    setSelectedItem(null);
+    setDuplicateSource(item);
+    setView('add');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const openModelInCatalog = (modelId: string) => {
@@ -722,8 +734,11 @@ export default function App() {
       const newItem: Equipment = {
         id: data.id,
         name: data.name,
+        inventoryNumber: data.inventoryNumber,
+        serialNumber: data.serialNumber,
         categoryId: data.categoryId,
         modelId,
+        locationId: data.locationId ?? null,
         location: data.location,
         maintenanceFrequency: data.maintenanceFrequency,
         notes: data.notes,
@@ -736,6 +751,7 @@ export default function App() {
       await apiService.saveEquipment(newItem);
       await loadData();
       setPrefillAddId(undefined);
+      setDuplicateSource(null);
       setView('inventory');
 
       if (createdModel) {
@@ -774,8 +790,11 @@ export default function App() {
         ...selectedItem,
         id: data.id,
         name: data.name,
+        inventoryNumber: data.inventoryNumber,
+        serialNumber: data.serialNumber,
         categoryId: data.categoryId,
         modelId,
+        locationId: data.locationId ?? null,
         location: data.location,
         maintenanceFrequency: data.maintenanceFrequency,
         notes: data.notes,
@@ -807,9 +826,10 @@ export default function App() {
   const handlePerformCheck = async (logData: CheckFormData) => {
     if (!selectedItem) return;
 
-    const now = new Date();
-    const checkDate = now.toISOString();
-    const nextCheck = addDays(now, selectedItem.maintenanceFrequency).toISOString();
+    const parsedCheckDate = logData.checkDate ? parseISO(logData.checkDate) : new Date();
+    const effectiveDate = Number.isNaN(parsedCheckDate.getTime()) ? new Date() : parsedCheckDate;
+    const checkDate = effectiveDate.toISOString();
+    const nextCheck = addDays(effectiveDate, selectedItem.maintenanceFrequency).toISOString();
 
     const newLog: MaintenanceLog = {
       id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1438,6 +1458,16 @@ export default function App() {
                                 <span className="font-mono font-semibold text-slate-700 tabular-nums">
                                   {item.id}
                                 </span>
+                                {item.inventoryNumber && (
+                                  <>
+                                    <span className="text-slate-300" aria-hidden="true">
+                                      ·
+                                    </span>
+                                    <span className="font-mono text-slate-600">
+                                      ev.č. {item.inventoryNumber}
+                                    </span>
+                                  </>
+                                )}
                                 <span className="text-slate-300" aria-hidden="true">
                                   ·
                                 </span>
@@ -1458,6 +1488,7 @@ export default function App() {
                               </div>
                               <div className="mt-0.5 truncate text-xs text-slate-500">
                                 {item.location} · {cat?.name ?? 'Ostatní'}
+                                {item.serialNumber ? ` · Výr. č.: ${item.serialNumber}` : ''}
                               </div>
                             </div>
 
@@ -1595,7 +1626,7 @@ export default function App() {
                       type="text"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder="Hledat podle názvu, modelu, ID, umístění..."
+                      placeholder="Hledat podle názvu, modelu, ID, ev.č., výr. č., umístění..."
                       className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
                     />
                   </div>
@@ -1764,7 +1795,7 @@ export default function App() {
                                 className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
                               />
                             </th>
-                            <th className="px-3 py-3">ID</th>
+                            <th className="px-3 py-3">ID / ev.č.</th>
                             <th className="px-3 py-3">Vybavení a globální model</th>
                             <th className="px-3 py-3">Umístění</th>
                             <th className="px-3 py-3">Příští kontrola</th>
@@ -1793,8 +1824,15 @@ export default function App() {
                                     className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
                                   />
                                 </td>
-                                <td className="px-3 py-3.5 align-middle font-mono text-xs font-semibold text-slate-800 tabular-nums">
-                                  {item.id}
+                                <td className="px-3 py-3.5 align-middle">
+                                  <div className="font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                                    {item.id}
+                                  </div>
+                                  {item.inventoryNumber && (
+                                    <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                      ev.č. {item.inventoryNumber}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="max-w-xs px-3 py-3.5 align-middle">
                                   <div className="truncate font-semibold text-slate-900">
@@ -1805,6 +1843,11 @@ export default function App() {
                                     {model ? ` · ${model.name}` : ''} ·{' '}
                                     {formatIntervalDays(item.maintenanceFrequency)}
                                   </div>
+                                  {item.serialNumber && (
+                                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                                      Výr. č.: {item.serialNumber}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-3 py-3.5 align-middle text-xs text-slate-600">
                                   {item.location}
@@ -1932,6 +1975,8 @@ export default function App() {
           {/* ADD VIEW */}
           {view === 'add' && (
             <EquipmentForm
+              key={duplicateSource ? `dup-${duplicateSource.id}` : `add-${prefillAddId ?? 'new'}`}
+              duplicateFrom={duplicateSource ?? undefined}
               initialId={prefillAddId}
               existingIds={inventory.map((i) => i.id)}
               categories={categories}
@@ -1941,6 +1986,7 @@ export default function App() {
               onSubmit={handleAddEquipment}
               onCancel={() => {
                 setPrefillAddId(undefined);
+                setDuplicateSource(null);
                 setView('inventory');
               }}
               onEditModelInCatalog={openModelInCatalog}
@@ -1951,6 +1997,7 @@ export default function App() {
           {/* EDIT VIEW */}
           {view === 'edit' && selectedItem && (
             <EquipmentForm
+              key={`edit-${selectedItem.id}`}
               initialData={selectedItem}
               existingIds={inventory.map((i) => i.id)}
               categories={categories}
@@ -1963,6 +2010,7 @@ export default function App() {
                 setView('inventory');
               }}
               onDelete={(item) => setPendingDelete(item)}
+              onDuplicate={openDuplicateView}
               onEditModelInCatalog={openModelInCatalog}
               onManageLocations={isAdmin ? () => setShowSettingsModal(true) : undefined}
             />
@@ -2174,6 +2222,12 @@ export default function App() {
           open={showSettingsModal}
           user={user}
           stationSettings={stationSettings}
+          locationUsageCounts={inventory.reduce<Record<string, number>>((acc, item) => {
+            if (item.locationId) {
+              acc[item.locationId] = (acc[item.locationId] ?? 0) + 1;
+            }
+            return acc;
+          }, {})}
           onSave={handleSaveSettings}
           onClose={() => setShowSettingsModal(false)}
         />

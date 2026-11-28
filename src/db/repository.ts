@@ -1,11 +1,12 @@
 import { addDays, parseISO } from 'date-fns';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   equipment,
   equipmentCategories,
   globalModels,
   maintenanceLogs,
+  stationLocations,
   stations,
   users,
 } from './schema.ts';
@@ -23,6 +24,7 @@ import type {
   MaintenanceLog,
   PeriodicalCheckTask,
   SheetSyncConfig,
+  StationLocation,
   StationSettings,
   User,
   UserRole,
@@ -32,29 +34,48 @@ import { computeEquipmentStatus } from '../utils.ts';
 export const DEFAULT_STATION_ID = 'station-01';
 const INITIAL_ADMIN_EMAIL = 'jan.mensik@gmail.com';
 
-export const DEFAULT_STATION_LOCATIONS: string[] = [
-  'CAS 30R',
-  'DA (Dopravní automobil)',
-  'Člun',
-  'Stanice · Garáž',
-  'Stanice · Sklad',
-  'Technický přívěs',
+export const DEFAULT_STATION_LOCATIONS: StationLocation[] = [
+  { id: 'loc-cas-30r', name: 'CAS 30R', sortOrder: 0 },
+  { id: 'loc-da', name: 'DA (Dopravní automobil)', sortOrder: 1 },
+  { id: 'loc-boat', name: 'Člun', sortOrder: 2 },
+  { id: 'loc-garage', name: 'Stanice · Garáž', sortOrder: 3 },
+  { id: 'loc-storage', name: 'Stanice · Sklad', sortOrder: 4 },
+  { id: 'loc-trailer', name: 'Technický přívěs', sortOrder: 5 },
 ];
 
-function sanitizeLocations(input: unknown): string[] {
+function sanitizeIncomingLocations(input: unknown): StationLocation[] {
   if (!Array.isArray(input)) return [];
-  const seen = new Set<string>();
-  const cleaned: string[] = [];
+  const seenNames = new Set<string>();
+  const cleaned: StationLocation[] = [];
+
   for (const raw of input) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim().slice(0, 120);
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    cleaned.push(trimmed);
+    let rawId = '';
+    let rawName = '';
+    if (typeof raw === 'string') {
+      rawName = raw;
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as { id?: unknown; name?: unknown };
+      rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+      rawName = typeof obj.name === 'string' ? obj.name : '';
+    } else {
+      continue;
+    }
+
+    const trimmedName = rawName.trim().slice(0, 120);
+    if (!trimmedName) continue;
+    const key = trimmedName.toLowerCase();
+    if (seenNames.has(key)) {
+      throw new DomainError(`Umístění „${trimmedName}“ je v seznamu uvedeno vícekrát.`, 400);
+    }
+    seenNames.add(key);
+    cleaned.push({
+      id: rawId,
+      name: trimmedName,
+      sortOrder: cleaned.length,
+    });
     if (cleaned.length >= 100) break;
   }
+
   return cleaned;
 }
 
@@ -69,7 +90,7 @@ export interface DbUserWithStation {
   stationCode: string;
   stationAddress: string;
   warningDaysBeforeDue: number;
-  locations: string[];
+  locations: StationLocation[];
   sheetSyncConfig: SheetSyncConfig | null;
 }
 
@@ -129,17 +150,23 @@ function mapModelRow(row: typeof globalModels.$inferSelect): GlobalEquipmentMode
 
 function mapEquipmentRow(
   row: typeof equipment.$inferSelect,
-  warningDaysBeforeDue: number
+  warningDaysBeforeDue: number,
+  locationNameById?: Map<string, string>
 ): Equipment {
+  const resolvedLocation =
+    (row.locationId && locationNameById?.get(row.locationId)) || row.location || '';
   const base: Equipment = {
     id: row.id,
     name: row.name,
+    inventoryNumber: row.inventoryNumber ?? undefined,
+    serialNumber: row.serialNumber ?? undefined,
     categoryId: row.categoryId,
     modelId: row.modelId,
     lastCheckDate: toIsoString(row.lastCheckDate),
     nextCheckDate: toIsoString(row.nextCheckDate),
     maintenanceFrequency: row.maintenanceFrequency,
-    location: row.location ?? '',
+    locationId: row.locationId ?? null,
+    location: resolvedLocation,
     status: row.status,
     notes: row.notes ?? '',
     createdAt: row.createdAt.toISOString(),
@@ -183,7 +210,7 @@ export async function ensureAppSeeded(): Promise<void> {
           code: 'JPO II · Stanice 01',
           address: '',
           warningDaysBeforeDue: 3,
-          locations: DEFAULT_STATION_LOCATIONS,
+          locations: DEFAULT_STATION_LOCATIONS.map((l) => l.name),
           sheetSyncConfig: null,
         })
         .onConflictDoNothing({ target: stations.id });
@@ -244,6 +271,8 @@ export async function ensureAppSeeded(): Promise<void> {
               id: item.id,
               stationId: DEFAULT_STATION_ID,
               name: item.name,
+              inventoryNumber: item.inventoryNumber?.trim().slice(0, 100) || null,
+              serialNumber: item.serialNumber?.trim().slice(0, 100) || null,
               categoryId: item.categoryId,
               modelId: item.modelId,
               lastCheckDate: item.lastCheckDate ? parseISO(item.lastCheckDate) : null,
@@ -342,9 +371,10 @@ export async function getOrCreateUser(params: {
       throw new DomainError('Přiřazená stanice nebyla nalezena.', 404);
     }
 
-    const storedLocations = sanitizeLocations(stationRow.locations);
-    const effectiveLocations =
-      storedLocations.length > 0 ? storedLocations : [...DEFAULT_STATION_LOCATIONS];
+    const stationLocationList = await ensureStationLocationsSynced(
+      userRow.stationId,
+      stationRow.locations
+    );
 
     return {
       id: userRow.id,
@@ -357,7 +387,7 @@ export async function getOrCreateUser(params: {
       stationCode: stationRow.code,
       stationAddress: stationRow.address,
       warningDaysBeforeDue: stationRow.warningDaysBeforeDue,
-      locations: effectiveLocations,
+      locations: stationLocationList,
       sheetSyncConfig: stationRow.sheetSyncConfig ?? null,
     };
   } catch (error) {
@@ -365,6 +395,103 @@ export async function getOrCreateUser(params: {
     console.error('Database query failed (getOrCreateUser):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
+}
+
+async function ensureStationLocationsSynced(
+  stationId: string,
+  legacyJsonLocations: string[] | null | undefined
+): Promise<StationLocation[]> {
+  let rows = await db
+    .select()
+    .from(stationLocations)
+    .where(eq(stationLocations.stationId, stationId))
+    .orderBy(asc(stationLocations.sortOrder), asc(stationLocations.name));
+
+  if (rows.length === 0) {
+    const legacyNames = Array.isArray(legacyJsonLocations)
+      ? legacyJsonLocations.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : [];
+
+    const seeds: StationLocation[] =
+      legacyNames.length > 0
+        ? legacyNames.map((name, idx) => ({
+            id: `loc-${stationId}-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+            name: name.trim(),
+            sortOrder: idx,
+          }))
+        : DEFAULT_STATION_LOCATIONS.map((loc, idx) => ({
+            id: stationId === DEFAULT_STATION_ID ? loc.id : `${loc.id}-${stationId}`,
+            name: loc.name,
+            sortOrder: idx,
+          }));
+
+    for (const loc of seeds) {
+      await db
+        .insert(stationLocations)
+        .values({
+          id: loc.id,
+          stationId,
+          name: loc.name,
+          sortOrder: loc.sortOrder ?? 0,
+        })
+        .onConflictDoNothing({ target: stationLocations.id });
+    }
+
+    rows = await db
+      .select()
+      .from(stationLocations)
+      .where(eq(stationLocations.stationId, stationId))
+      .orderBy(asc(stationLocations.sortOrder), asc(stationLocations.name));
+  }
+
+  // Backfill equipment.location_id for any existing items not yet linked to station_locations
+  const unlinkedEquipment = await db
+    .select()
+    .from(equipment)
+    .where(and(eq(equipment.stationId, stationId), isNull(equipment.locationId)));
+
+  if (unlinkedEquipment.length > 0) {
+    const byName = new Map(rows.map((r) => [r.name.trim().toLowerCase(), r]));
+    let nextOrder = rows.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1;
+
+    for (const item of unlinkedEquipment) {
+      const cleanName = (item.location || '').trim();
+      if (!cleanName) continue;
+
+      let matched = byName.get(cleanName.toLowerCase());
+      if (!matched) {
+        const newId = `loc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const inserted = await db
+          .insert(stationLocations)
+          .values({
+            id: newId,
+            stationId,
+            name: cleanName,
+            sortOrder: nextOrder++,
+          })
+          .returning();
+        matched = inserted[0];
+        byName.set(cleanName.toLowerCase(), matched);
+        rows.push(matched);
+      }
+
+      await db
+        .update(equipment)
+        .set({
+          locationId: matched.id,
+          location: matched.name,
+        })
+        .where(and(eq(equipment.id, item.id), eq(equipment.stationId, stationId)));
+    }
+  }
+
+  return rows
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'cs'))
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      sortOrder: r.sortOrder,
+    }));
 }
 
 export function toClientUser(dbUser: DbUserWithStation): User {
@@ -404,7 +531,7 @@ export async function updateUserAndStationSettings(
       0,
       Math.min(60, Math.round(Number(payload.stationSettings.warningDaysBeforeDue ?? 3)))
     );
-    const cleanedLocations = sanitizeLocations(payload.stationSettings.locations);
+    const cleanedLocations = sanitizeIncomingLocations(payload.stationSettings.locations);
     if (cleanedLocations.length === 0) {
       throw new DomainError('Musí zůstat nastaveno alespoň jedno umístění stanice.', 400);
     }
@@ -412,6 +539,96 @@ export async function updateUserAndStationSettings(
     const cleanUserEmail = payload.userEmail.trim() || dbUser.email;
 
     await db.transaction(async (tx) => {
+      const now = new Date();
+      const existingLocs = await tx
+        .select()
+        .from(stationLocations)
+        .where(eq(stationLocations.stationId, dbUser.stationId));
+
+      const existingById = new Map(existingLocs.map((loc) => [loc.id, loc]));
+      const keptExistingIds = new Set<string>();
+
+      for (const incoming of cleanedLocations) {
+        if (incoming.id && existingById.has(incoming.id)) {
+          keptExistingIds.add(incoming.id);
+        }
+      }
+
+      // Check deletions first — disallow deleting a location that still has equipment assigned
+      for (const existing of existingLocs) {
+        if (keptExistingIds.has(existing.id)) continue;
+        const [{ value: assignedCount }] = await tx
+          .select({ value: count() })
+          .from(equipment)
+          .where(
+            and(eq(equipment.stationId, dbUser.stationId), eq(equipment.locationId, existing.id))
+          );
+
+        if (assignedCount > 0) {
+          throw new DomainError(
+            `Umístění „${existing.name}“ nelze odebrat, protože je přiřazeno k ${assignedCount} položkám v inventáři. Nejprve přesuňte položky do jiného umístění.`,
+            409
+          );
+        }
+
+        await tx
+          .delete(stationLocations)
+          .where(
+            and(
+              eq(stationLocations.id, existing.id),
+              eq(stationLocations.stationId, dbUser.stationId)
+            )
+          );
+      }
+
+      // Update existing locations in place (preserving ID!) and insert brand-new locations
+      for (let idx = 0; idx < cleanedLocations.length; idx++) {
+        const incoming = cleanedLocations[idx];
+        const existing = incoming.id ? existingById.get(incoming.id) : undefined;
+
+        if (existing) {
+          await tx
+            .update(stationLocations)
+            .set({
+              name: incoming.name,
+              sortOrder: idx,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(stationLocations.id, existing.id),
+                eq(stationLocations.stationId, dbUser.stationId)
+              )
+            );
+
+          // Keep denormalized equipment.location column synchronized with the renamed location
+          if (existing.name !== incoming.name) {
+            await tx
+              .update(equipment)
+              .set({
+                location: incoming.name,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(equipment.stationId, dbUser.stationId),
+                  eq(equipment.locationId, existing.id)
+                )
+              );
+          }
+        } else {
+          const newId = `loc-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+          await tx.insert(stationLocations).values({
+            id: newId,
+            stationId: dbUser.stationId,
+            name: incoming.name,
+            sortOrder: idx,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
       await tx
         .update(stations)
         .set({
@@ -419,8 +636,8 @@ export async function updateUserAndStationSettings(
           code: cleanStationCode,
           address: cleanStationAddress,
           warningDaysBeforeDue: warningDays,
-          locations: cleanedLocations,
-          updatedAt: new Date(),
+          locations: cleanedLocations.map((l) => l.name),
+          updatedAt: now,
         })
         .where(eq(stations.id, dbUser.stationId));
 
@@ -429,7 +646,7 @@ export async function updateUserAndStationSettings(
         .set({
           name: cleanUserName,
           email: cleanUserEmail,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(users.uid, dbUser.uid));
     });
@@ -711,17 +928,55 @@ export async function deleteModelById(modelId: string): Promise<void> {
 
 // --- Station Inventory ---
 
+async function resolveLocationForEquipment(
+  stationId: string,
+  locationId: string | null | undefined,
+  locationName: string
+): Promise<{ locationId: string | null; locationName: string }> {
+  const stationLocs = await db
+    .select()
+    .from(stationLocations)
+    .where(eq(stationLocations.stationId, stationId));
+
+  if (locationId) {
+    const byId = stationLocs.find((loc) => loc.id === locationId);
+    if (byId) {
+      return { locationId: byId.id, locationName: byId.name };
+    }
+  }
+
+  const trimmed = (locationName || '').trim();
+  if (trimmed) {
+    const byName = stationLocs.find(
+      (loc) => loc.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (byName) {
+      return { locationId: byName.id, locationName: byName.name };
+    }
+  }
+
+  return { locationId: null, locationName: trimmed };
+}
+
 export async function getStationInventory(
   stationId: string,
   warningDaysBeforeDue: number
 ): Promise<Equipment[]> {
   try {
-    const rows = await db
-      .select()
-      .from(equipment)
-      .where(eq(equipment.stationId, stationId))
-      .orderBy(desc(equipment.createdAt));
-    return rows.map((row) => mapEquipmentRow(row, warningDaysBeforeDue));
+    const [locRows, rows] = await Promise.all([
+      db
+        .select()
+        .from(stationLocations)
+        .where(eq(stationLocations.stationId, stationId)),
+      db
+        .select()
+        .from(equipment)
+        .where(eq(equipment.stationId, stationId))
+        .orderBy(desc(equipment.createdAt)),
+    ]);
+
+    const locNameMap = new Map(locRows.map((l) => [l.id, l.name]));
+    return rows.map((row) => mapEquipmentRow(row, warningDaysBeforeDue, locNameMap));
   } catch (error) {
     console.error('Database query failed (getStationInventory):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
@@ -746,8 +1001,22 @@ export async function upsertStationEquipment(
       throw new DomainError('Toto ID vybavení již používá jiná stanice.', 409);
     }
 
+    const resolvedLoc = await resolveLocationForEquipment(
+      stationId,
+      item.locationId,
+      item.location
+    );
     const computedStatus = computeEquipmentStatus(item, now, warningDaysBeforeDue);
     const freq = Math.max(1, Math.min(3650, Math.round(item.maintenanceFrequency)));
+
+    const cleanInventoryNumber =
+      typeof item.inventoryNumber === 'string' && item.inventoryNumber.trim()
+        ? item.inventoryNumber.trim().slice(0, 100)
+        : null;
+    const cleanSerialNumber =
+      typeof item.serialNumber === 'string' && item.serialNumber.trim()
+        ? item.serialNumber.trim().slice(0, 100)
+        : null;
 
     const result = await db
       .insert(equipment)
@@ -755,12 +1024,15 @@ export async function upsertStationEquipment(
         id: cleanId,
         stationId,
         name: item.name.trim(),
+        inventoryNumber: cleanInventoryNumber,
+        serialNumber: cleanSerialNumber,
         categoryId: item.categoryId,
         modelId: item.modelId,
         lastCheckDate: item.lastCheckDate ? parseISO(item.lastCheckDate) : null,
         nextCheckDate: item.nextCheckDate ? parseISO(item.nextCheckDate) : null,
         maintenanceFrequency: freq,
-        location: item.location.trim(),
+        locationId: resolvedLoc.locationId,
+        location: resolvedLoc.locationName,
         status: computedStatus,
         notes: item.notes ?? '',
         createdAt: item.createdAt ? parseISO(item.createdAt) : now,
@@ -770,12 +1042,15 @@ export async function upsertStationEquipment(
         target: equipment.id,
         set: {
           name: item.name.trim(),
+          inventoryNumber: cleanInventoryNumber,
+          serialNumber: cleanSerialNumber,
           categoryId: item.categoryId,
           modelId: item.modelId,
           lastCheckDate: item.lastCheckDate ? parseISO(item.lastCheckDate) : null,
           nextCheckDate: item.nextCheckDate ? parseISO(item.nextCheckDate) : null,
           maintenanceFrequency: freq,
-          location: item.location.trim(),
+          locationId: resolvedLoc.locationId,
+          location: resolvedLoc.locationName,
           status: computedStatus,
           notes: item.notes ?? '',
           updatedAt: now,
@@ -801,6 +1076,11 @@ export async function renameStationEquipment(
     const cleanOldId = oldId.trim().toUpperCase();
     const cleanNewId = newItem.id.trim().toUpperCase();
     const now = new Date();
+    const resolvedLoc = await resolveLocationForEquipment(
+      stationId,
+      newItem.locationId,
+      newItem.location
+    );
     const computedStatus = computeEquipmentStatus(newItem, now, warningDaysBeforeDue);
     const freq = Math.max(1, Math.min(3650, Math.round(newItem.maintenanceFrequency)));
 
@@ -826,17 +1106,29 @@ export async function renameStationEquipment(
         }
       }
 
+      const cleanInventoryNumber =
+        typeof newItem.inventoryNumber === 'string' && newItem.inventoryNumber.trim()
+          ? newItem.inventoryNumber.trim().slice(0, 100)
+          : null;
+      const cleanSerialNumber =
+        typeof newItem.serialNumber === 'string' && newItem.serialNumber.trim()
+          ? newItem.serialNumber.trim().slice(0, 100)
+          : null;
+
       const result = await tx
         .update(equipment)
         .set({
           id: cleanNewId,
           name: newItem.name.trim(),
+          inventoryNumber: cleanInventoryNumber,
+          serialNumber: cleanSerialNumber,
           categoryId: newItem.categoryId,
           modelId: newItem.modelId,
           lastCheckDate: newItem.lastCheckDate ? parseISO(newItem.lastCheckDate) : null,
           nextCheckDate: newItem.nextCheckDate ? parseISO(newItem.nextCheckDate) : null,
           maintenanceFrequency: freq,
-          location: newItem.location.trim(),
+          locationId: resolvedLoc.locationId,
+          location: resolvedLoc.locationName,
           status: computedStatus,
           notes: newItem.notes ?? '',
           updatedAt: now,

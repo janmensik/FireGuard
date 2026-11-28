@@ -20,12 +20,18 @@ export interface User {
   role: UserRole;
 }
 
+export interface StationLocation {
+  id: string;
+  name: string;
+  sortOrder?: number;
+}
+
 export interface StationSettings {
   stationName: string;
   stationCode: string;
   stationAddress: string;
   warningDaysBeforeDue: number;
-  locations: string[];
+  locations: StationLocation[];
 }
 
 export interface PeriodicalCheckTask {
@@ -63,6 +69,10 @@ export interface GlobalEquipmentModel {
 export interface Equipment {
   id: string; // 6 chars (numbers and uppercase letters)
   name: string;
+  /** Optional station inventory number ("Evidenční číslo" / "ev.č.") */
+  inventoryNumber?: string;
+  /** Optional manufacturer serial number ("Výrobní číslo") */
+  serialNumber?: string;
   categoryId: string;
   modelId: string;
   /** Legacy field preserved for backward-compatible localStorage migration */
@@ -70,6 +80,7 @@ export interface Equipment {
   lastCheckDate: string | null;
   nextCheckDate: string | null;
   maintenanceFrequency: number; // in days
+  locationId?: string | null;
   location: string;
   status: EquipmentStatus;
   notes?: string;
@@ -79,11 +90,14 @@ export interface Equipment {
 export interface EquipmentFormData {
   id: string;
   name: string;
+  inventoryNumber?: string;
+  serialNumber?: string;
   categoryId: string;
   modelId: string;
   /** When user creates a brand-new exact model inline (e.g. "ECHO CS-281WES") */
   newModelName?: string;
   newModelManufacturer?: string;
+  locationId?: string | null;
   location: string;
   maintenanceFrequency: number;
   notes: string;
@@ -100,6 +114,7 @@ export interface MaintenanceLog {
 }
 
 export interface CheckFormData {
+  checkDate: string;
   performedBy: string;
   notes: string;
   statusAfter: CheckOutcome;

@@ -201,6 +201,8 @@ export function exportInventoryToCsv(
 ): void {
   const headers = [
     'ID',
+    'Evidenční číslo (ev.č.)',
+    'Výrobní číslo',
     'Název',
     'Kategorie',
     'Globální model',
@@ -222,6 +224,8 @@ export function exportInventoryToCsv(
 
   const rows = items.map((item) => [
     item.id,
+    item.inventoryNumber ?? '',
+    item.serialNumber ?? '',
     item.name,
     categoryMap[item.categoryId]?.name ?? getLegacyTypeLabel(item.type),
     modelMap[item.modelId]?.name ?? '—',
