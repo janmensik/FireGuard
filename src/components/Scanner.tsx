@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import { Camera, Keyboard, Search, X } from 'lucide-react';
-import { isValidEquipmentId, parseScannedEquipmentId, sanitizeEquipmentId } from '../utils';
+import {
+  diagnoseEquipmentId,
+  isValidEquipmentId,
+  parseScannedEquipmentId,
+  sanitizeEquipmentId,
+} from '../utils';
 
 interface ScannerProps {
+  existingIds?: string[];
   onScan: (equipmentId: string) => void;
   onClose: () => void;
 }
 
-const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
+const Scanner: React.FC<ScannerProps> = ({ existingIds = [], onScan, onClose }) => {
   const [mode, setMode] = useState<'camera' | 'manual'>('camera');
   const [manualCode, setManualCode] = useState('');
   const [manualError, setManualError] = useState<string | null>(null);
@@ -79,9 +85,28 @@ const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
     e.preventDefault();
     const cleaned = sanitizeEquipmentId(manualCode);
     if (!isValidEquipmentId(cleaned)) {
-      setManualError('Zadejte přesně 6 znaků (písmena A–Z a číslice 0–9).');
+      setManualError('Zadejte přesně 6 znaků (písmena a číslice ze štítku).');
       return;
     }
+
+    // Legacy-safe: if code matches an existing item in the station inventory, open it immediately
+    const existsInInventory = existingIds.some((id) => id.trim().toUpperCase() === cleaned);
+    if (!existsInInventory) {
+      const diag = diagnoseEquipmentId(cleaned);
+      if (diag.excludedChars.length > 0) {
+        setManualError(
+          `Kód „${cleaned}“ nebyl nalezen a pravděpodobně obsahuje překlep (nové kódy nepoužívají znaky ${diag.excludedChars.join(', ')}). Zkontrolujte štítek.`
+        );
+        return;
+      }
+      if (diag.checkCharMismatch) {
+        setManualError(
+          `Kód „${cleaned}“ nebyl nalezen a neprošel kontrolním znakem — pravděpodobně jde o překlep. Zkontrolujte prosím štítek.`
+        );
+        return;
+      }
+    }
+
     setManualError(null);
     onScan(cleaned);
   };
@@ -186,10 +211,15 @@ const Scanner: React.FC<ScannerProps> = ({ onScan, onClose }) => {
                   setManualCode(sanitizeEquipmentId(e.target.value));
                   setManualError(null);
                 }}
-                placeholder="např. A1B2C3"
+                placeholder="např. CA7M4R"
                 className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-center font-mono text-lg font-semibold tracking-[0.25em] text-slate-900 uppercase placeholder:tracking-normal placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
               />
               {manualError && <p className="mt-1.5 text-xs text-red-600">{manualError}</p>}
+              {!manualError && (
+                <p className="mt-1.5 text-center text-[11px] text-slate-400">
+                  Nové 6znakové kódy nepoužívají matoucí znaky 0, O, 1, I, L, U, 5, S, 8, B.
+                </p>
+              )}
             </div>
 
             <button

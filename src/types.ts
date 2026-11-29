@@ -1,6 +1,14 @@
 export type EquipmentType = 'Vehicle' | 'Personal' | 'Tool' | 'Medical' | 'Other';
 
-export type UserRole = 'admin' | 'member';
+/**
+ * 4-tier RBAC roles:
+ * - admin: Global administrator (manages all users & global catalog of equipment types/models/checks)
+ * - manager (Správce): Firestation manager (station settings, places, team members/invitations, station inventory)
+ * - specialist (Technik): Firestation technician (edits station equipment, custom per-item checks, records checks)
+ * - user (Uživatel): Firestation member (views items & checks, records individual checks)
+ */
+export type UserRole = 'admin' | 'manager' | 'specialist' | 'user';
+export type StationAssignableRole = 'manager' | 'specialist' | 'user';
 
 export type EquipmentStatus =
   | 'Good'
@@ -15,14 +23,60 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  stationId: string;
-  stationName: string;
+  stationId: string | null;
+  stationName: string | null;
   role: UserRole;
+  authProvider?: 'google' | 'password' | 'both';
+}
+
+export interface StationMember {
+  uid: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  stationId: string | null;
+  stationName?: string | null;
+  authProvider: string;
+  createdAt: string;
+}
+
+export interface StationSummary {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  memberCount: number;
+  equipmentCount: number;
+  createdAt: string;
+}
+
+export interface StationInvitation {
+  id: string;
+  stationId: string;
+  stationName?: string;
+  email: string;
+  role: StationAssignableRole;
+  token: string;
+  status: 'pending' | 'accepted' | 'revoked';
+  invitedByName: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  stationName?: string;
+  email?: string;
+  role?: StationAssignableRole;
+  invitedByName?: string;
+  reason?: string;
 }
 
 export interface StationLocation {
   id: string;
   name: string;
+  /** 2-character Place prefix from the ultra-strict 26-character safe alphabet */
+  codePrefix?: string;
   sortOrder?: number;
 }
 
@@ -31,6 +85,7 @@ export interface StationSettings {
   stationCode: string;
   stationAddress: string;
   warningDaysBeforeDue: number;
+  onboardingCompleted: boolean;
   locations: StationLocation[];
 }
 
@@ -75,7 +130,7 @@ export interface Equipment {
   serialNumber?: string;
   categoryId: string;
   modelId: string;
-  /** Legacy field preserved for backward-compatible localStorage migration */
+  /** Legacy field preserved for backward compatibility */
   type?: EquipmentType;
   lastCheckDate: string | null;
   nextCheckDate: string | null;
@@ -84,6 +139,8 @@ export interface Equipment {
   location: string;
   status: EquipmentStatus;
   notes?: string;
+  /** Optional custom periodical checks overriding the read-only global model for this specific item */
+  customChecks?: PeriodicalCheckTask[] | null;
   createdAt: string;
 }
 
@@ -94,13 +151,14 @@ export interface EquipmentFormData {
   serialNumber?: string;
   categoryId: string;
   modelId: string;
-  /** When user creates a brand-new exact model inline (e.g. "ECHO CS-281WES") */
+  /** Only admins may create a new global model inline */
   newModelName?: string;
   newModelManufacturer?: string;
   locationId?: string | null;
   location: string;
   maintenanceFrequency: number;
   notes: string;
+  customChecks?: PeriodicalCheckTask[] | null;
 }
 
 export interface MaintenanceLog {

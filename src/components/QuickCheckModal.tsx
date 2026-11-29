@@ -15,7 +15,7 @@ interface QuickCheckModalProps {
   modelMap: Record<string, GlobalEquipmentModel>;
   onSelectEquipment: (item: Equipment) => void;
   onOpenScanner: () => void;
-  onAddEquipment: () => void;
+  onAddEquipment?: () => void;
   onClose: () => void;
 }
 
@@ -134,14 +134,16 @@ const QuickCheckModal: React.FC<QuickCheckModalProps> = ({
               <p className="text-sm font-medium text-slate-900">
                 V inventáři zatím není žádné vybavení.
               </p>
-              <button
-                type="button"
-                onClick={onAddEquipment}
-                className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Přidat první vybavení</span>
-              </button>
+              {onAddEquipment && (
+                <button
+                  type="button"
+                  onClick={onAddEquipment}
+                  className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Přidat první vybavení</span>
+                </button>
+              )}
             </div>
           ) : sortedItems.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-slate-500">

@@ -12,6 +12,7 @@ import type {
   CheckOutcome,
   EquipmentStatus,
   PeriodicalCheckTask,
+  StationAssignableRole,
   UserRole,
 } from '../types.ts';
 
@@ -21,6 +22,8 @@ export const stations = pgTable('stations', {
   code: text('code').notNull().default(''),
   address: text('address').notNull().default(''),
   warningDaysBeforeDue: integer('warning_days_before_due').notNull().default(3),
+  onboardingCompleted: boolean('onboarding_completed').notNull().default(true),
+  sheetSyncConfig: jsonb('sheet_sync_config'), // legacy nullable column retained for non-interactive schema push
   locations: jsonb('locations').$type<string[]>().notNull().default([]),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -32,6 +35,7 @@ export const stationLocations = pgTable('station_locations', {
     .references(() => stations.id, { onDelete: 'cascade' })
     .notNull(),
   name: text('name').notNull(),
+  codePrefix: text('code_prefix').notNull().default(''),
   sortOrder: integer('sort_order').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -42,12 +46,28 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   name: text('name').notNull(),
-  role: text('role').$type<UserRole>().notNull().default('member'),
-  stationId: text('station_id')
-    .references(() => stations.id, { onDelete: 'restrict' })
-    .notNull(),
+  passwordHash: text('password_hash'),
+  authProvider: text('auth_provider').notNull().default('google'),
+  role: text('role').$type<UserRole>().notNull().default('user'),
+  stationId: text('station_id').references(() => stations.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const stationInvitations = pgTable('station_invitations', {
+  id: text('id').primaryKey(),
+  stationId: text('station_id')
+    .references(() => stations.id, { onDelete: 'cascade' })
+    .notNull(),
+  email: text('email').notNull(),
+  role: text('role').$type<StationAssignableRole>().notNull().default('user'),
+  token: text('token').notNull().unique(),
+  status: text('status').$type<'pending' | 'accepted' | 'revoked'>().notNull().default('pending'),
+  invitedByUid: text('invited_by_uid').references(() => users.uid, { onDelete: 'set null' }),
+  invitedByName: text('invited_by_name').notNull().default(''),
+  expiresAt: timestamp('expires_at').notNull(),
+  acceptedAt: timestamp('accepted_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 export const equipmentCategories = pgTable('equipment_categories', {
@@ -98,6 +118,7 @@ export const equipment = pgTable('equipment', {
   location: text('location').notNull().default(''),
   status: text('status').$type<EquipmentStatus>().notNull().default('Good'),
   notes: text('notes').notNull().default(''),
+  customChecks: jsonb('custom_checks').$type<PeriodicalCheckTask[] | null>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -124,6 +145,7 @@ export const maintenanceLogs = pgTable('maintenance_logs', {
 export const stationsRelations = relations(stations, ({ many }) => ({
   users: many(users),
   locations: many(stationLocations),
+  invitations: many(stationInvitations),
   equipment: many(equipment),
   maintenanceLogs: many(maintenanceLogs),
 }));
@@ -134,6 +156,17 @@ export const stationLocationsRelations = relations(stationLocations, ({ one, man
     references: [stations.id],
   }),
   equipment: many(equipment),
+}));
+
+export const stationInvitationsRelations = relations(stationInvitations, ({ one }) => ({
+  station: one(stations, {
+    fields: [stationInvitations.stationId],
+    references: [stations.id],
+  }),
+  inviter: one(users, {
+    fields: [stationInvitations.invitedByUid],
+    references: [users.uid],
+  }),
 }));
 
 export const usersRelations = relations(users, ({ one, many }) => ({

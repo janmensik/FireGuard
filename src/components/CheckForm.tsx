@@ -63,9 +63,13 @@ const CheckForm: React.FC<CheckFormProps> = ({
   onSubmit,
   onCancel,
 }) => {
+  const hasCustomChecks = Array.isArray(equipment.customChecks);
   const tasks = useMemo(
-    () => model?.periodicalChecks ?? category?.defaultTasks ?? [],
-    [model, category]
+    () =>
+      Array.isArray(equipment.customChecks)
+        ? equipment.customChecks
+        : model?.periodicalChecks ?? category?.defaultTasks ?? [],
+    [equipment.customChecks, model, category]
   );
 
   const todayInputValue = useMemo(() => format(new Date(), 'yyyy-MM-dd'), []);
@@ -198,6 +202,11 @@ const CheckForm: React.FC<CheckFormProps> = ({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
                     Předepsané kontroly a údržba ({checkedTitles.length}/{tasks.length})
+                    {hasCustomChecks && (
+                      <span className="ml-2 text-xs font-medium text-amber-700">
+                        · vlastní kontroly kusu
+                      </span>
+                    )}
                   </h2>
                   <p className="text-xs text-slate-500">
                     Zaškrtněte úkony ověřené při této kontrole.

@@ -1,24 +1,70 @@
-# FireGuard
+# FireGuard — Firestation Equipment & Inspection Manager
 
-Inventory and maintenance tracking web application for fire stations with QR code scanning and printable QR labels.
+**FireGuard** is a multi-tenant web application for fire departments and volunteer firefighting units (JSDH / HZS) to manage station equipment inventory, track periodic safety inspections and maintenance logs, generate printable QR labels, and coordinate unit teams.
 
-## Features
+> **Full Technical Documentation:** See **[APP.md](./APP.md)** for a complete specification of the architecture, technology stack, business logic (including RBAC, authentication, and the 6-character equipment code standard), PostgreSQL database schema, REST API endpoints, and deployment pipeline.
 
-- **Station Dashboard**: Operational overview of total equipment, overdue inspections, items needing check/repair, readiness rate, and recent maintenance logs.
-- **Inventory Management**: Add, edit, rename, delete, search, filter (by status and category), sort, and export equipment to Excel-compatible CSV.
-- **Automatic Schedule Tracking**: Dynamically flags items approaching inspection or past due while preserving manual repair and out-of-service holds.
-- **QR Code Scanning & Printable Labels**: Built-in camera QR scanner with manual 6-character ID fallback, individual QR label download/print, and batch station QR label sheets.
-- **Inspection History**: Per-item and station-wide chronological maintenance logs with search and outcome filtering.
+---
 
-## Development
+## Key Features
 
-```bash
-npm install
-npm run dev
-```
+- **Multi-Tenant Firestations**: Each firestation maintains isolated Places (vehicles, boats, garages, storage rooms), equipment inventory, custom periodic checks, and inspection history.
+- **Dual Authentication**: Sign in or register with any **email + password** or via **Google OAuth**. New standalone registrants automatically become the Manager (`Správce`) of a brand-new firestation with a guided setup wizard.
+- **4-Tier Role-Based Access Control (RBAC)**:
+  - **Admin**: Manages all users globally and edits the shared global catalog of equipment categories, models, and default periodic checks.
+  - **Manager (`Správce`)**: Configures station settings and Places, invites/connects/disconnects team members, assigns station roles, and manages station inventory.
+  - **Specialist (`Technik`)**: Adds/edits/copies/deletes station equipment, customizes per-item periodic checks, and records individual or bulk inspections.
+  - **User (`Uživatel`)**: Views station inventory and check schedules and records individual inspections.
+- **Structured 6-Character Equipment Codes & QR Labels**:
+  - Uses an ultra-strict 26-character alphabet omitting lookalikes (`0, O, 1, I, L, U, 5, S, 8, B`).
+  - Starts with a customizable 2-character Place prefix (e.g., `CA` for CAS 30R, `DA` for Dopravní automobil, `CN` for Člun) followed by 3 semi-random characters and an **ISO/IEC 7064 Mod 27,26** check character for instant typo detection.
+  - Built-in camera QR scanner, manual lookup with typo diagnostics, printable QR label sheets, and CSV export.
+- **PostgreSQL-Only Persistence**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency.
 
-Build for production:
+---
 
-```bash
-npm run build
-```
+## Quick Start (Local Development)
+
+### Prerequisites
+- **Node.js 22+** (required for native TypeScript execution in production)
+- **PostgreSQL** database (local or Google Cloud SQL)
+
+### Setup
+
+1. **Install dependencies**
+   ```bash
+   npm ci
+   ```
+
+2. **Configure environment variables**
+   Copy `.env.example` to `.env` and fill in your PostgreSQL credentials (and optional SMTP settings for automatic invitation emails):
+   ```bash
+   cp .env.example .env
+   ```
+
+3. **Push database schema**
+   ```bash
+   npx drizzle-kit push --config=src/db/drizzle.config.ts
+   ```
+
+4. **Start the development server** (runs Express API + Vite dev middleware on port `3000`)
+   ```bash
+   npm run dev
+   ```
+
+### Available Scripts
+
+| Script | Description |
+| --- | --- |
+| `npm run dev` | Starts Express + Vite dev server via `tsx server.ts` on port `3000` |
+| `npm run build` | Builds the production React frontend bundle into `dist/` |
+| `npm run start` | Runs the production Node.js 22 server (`node server.ts`) serving `dist/` and `/api/*` |
+| `npm run lint` | Runs strict TypeScript typechecking (`tsc --noEmit`) |
+
+---
+
+## Deployment
+
+FireGuard includes a production `Dockerfile` (`node:22-slim`) and a GitHub Actions workflow (`.github/workflows/deploy.yml`) that automatically typechecks, builds, and redeploys to **Google Cloud Run** on every push to `main`.
+
+See **[APP.md](./APP.md)** for full environment variable documentation, Cloud Run CI/CD secrets/variables setup, database schema details, and system architecture.

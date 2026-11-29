@@ -62,6 +62,9 @@ const BulkCheckModal: React.FC<BulkCheckModalProps> = ({
 }) => {
   const sharedTasks = useMemo<PeriodicalCheckTask[]>(() => {
     if (items.length === 0) return [];
+    if (items.length === 1 && items[0].customChecks && items[0].customChecks.length > 0) {
+      return items[0].customChecks;
+    }
     const uniqueModelIds = Array.from(new Set<string>(items.map((i) => i.modelId)));
     if (uniqueModelIds.length === 1) {
       const mod = modelMap[uniqueModelIds[0]];

@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Layers, LogOut, Settings, SlidersHorizontal } from 'lucide-react';
+import { Layers, LogOut, Settings, Shield, SlidersHorizontal, Users } from 'lucide-react';
 import { User } from '../types';
+import { getRoleLabel } from '../utils';
 
 interface SettingsMenuProps {
   user: User;
   isAdmin: boolean;
+  canManageStation: boolean;
   onOpenSettings: () => void;
+  onOpenTeam: () => void;
+  onOpenAdminUsers: () => void;
   onOpenCatalog: () => void;
   onLogout: () => void;
 }
@@ -13,7 +17,10 @@ interface SettingsMenuProps {
 const SettingsMenu: React.FC<SettingsMenuProps> = ({
   user,
   isAdmin,
+  canManageStation,
   onOpenSettings,
+  onOpenTeam,
+  onOpenAdminUsers,
   onOpenCatalog,
   onLogout,
 }) => {
@@ -68,47 +75,70 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({
             <div className="truncate text-sm font-semibold text-slate-900">{user.name}</div>
             <div className="truncate text-xs text-slate-500">{user.email}</div>
             <div className="mt-1 truncate text-xs text-slate-500">
-              {user.stationName} ·{' '}
-              <span className="font-medium text-slate-700">
-                {isAdmin ? 'Správce stanice' : 'Člen jednotky'}
-              </span>
+              {user.stationName || 'Bez stanice'} ·{' '}
+              <span className="font-medium text-slate-700">{getRoleLabel(user.role)}</span>
             </div>
           </div>
 
-          {/* Admin-only Station & User Settings */}
-          {isAdmin ? (
-            <div className="border-b border-slate-100 p-1.5">
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings();
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
-              >
-                <SlidersHorizontal className="h-4 w-4 shrink-0 text-slate-500" />
-                <span>Nastavení uživatele a stanice</span>
-              </button>
+          <div className="border-b border-slate-100 p-1.5">
+            {canManageStation && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <SlidersHorizontal className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span>Nastavení stanice</span>
+                </button>
 
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenTeam();
+                  }}
+                  className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <Users className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span>Tým stanice</span>
+                </button>
+              </>
+            )}
+
+            {isAdmin && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   setOpen(false);
-                  onOpenCatalog();
+                  onOpenAdminUsers();
                 }}
                 className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
               >
-                <Layers className="h-4 w-4 shrink-0 text-slate-500" />
-                <span>Globální katalog modelů</span>
+                <Shield className="h-4 w-4 shrink-0 text-red-600" />
+                <span>Správa uživatelů (Admin)</span>
               </button>
-            </div>
-          ) : (
-            <div className="border-b border-slate-100 px-4 py-2.5 text-xs leading-relaxed text-slate-500">
-              Úpravu nastavení stanice a účtu může provádět pouze správce stanice (Admin).
-            </div>
-          )}
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenCatalog();
+              }}
+              className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Layers className="h-4 w-4 shrink-0 text-slate-500" />
+              <span>Globální katalog</span>
+            </button>
+          </div>
 
           {/* Logout */}
           <div className="p-1.5">

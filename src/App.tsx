@@ -17,7 +17,9 @@ import {
   ScanLine,
   Search,
   Settings,
+  Shield,
   SlidersHorizontal,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -27,22 +29,33 @@ import {
   EquipmentCategory,
   EquipmentFormData,
   GlobalEquipmentModel,
+  InvitePreview,
   MaintenanceLog,
   SortOption,
+  StationInvitation,
   StationSettings,
   StatusFilter,
   ToastMessage,
   User,
 } from './types';
 import { apiService } from './services/api';
-import { googleSignIn, googleSignOut, subscribeAuthState } from './services/googleAuth';
+import {
+  googleSignIn,
+  hasPasswordSession,
+  signOutAll,
+  subscribeAuthState,
+} from './services/googleAuth';
 import {
   STATUS_PRIORITY,
+  canEditEquipmentRole,
+  canManageStationRole,
   computeEquipmentStatus,
+  diagnoseEquipmentId,
   exportInventoryToCsv,
   formatCzechDate,
   formatIntervalDays,
   formatRelativeDue,
+  getRoleLabel,
   getStatusLabel,
   getStatusTextClass,
   isValidEquipmentId,
@@ -61,11 +74,17 @@ import QuickCheckModal from './components/QuickCheckModal';
 import SettingsMenu from './components/SettingsMenu';
 import SettingsModal from './components/SettingsModal';
 import BulkCheckModal from './components/BulkCheckModal';
+import StationOnboarding from './components/StationOnboarding';
+import UnassignedStationView from './components/UnassignedStationView';
+import StationTeamView from './components/StationTeamView';
+import AdminUsersView from './components/AdminUsersView';
 
 type View =
   | 'dashboard'
   | 'inventory'
   | 'catalog'
+  | 'team'
+  | 'admin-users'
   | 'add'
   | 'edit'
   | 'check'
@@ -107,19 +126,22 @@ export default function App() {
   const [selectedInventoryIds, setSelectedInventoryIds] = useState<string[]>([]);
   const [showBulkCheckModal, setShowBulkCheckModal] = useState(false);
   const [stationSettings, setStationSettings] = useState<StationSettings>({
-    stationName: 'Centrální stanice 01',
-    stationCode: 'JPO II · Stanice 01',
+    stationName: '',
+    stationCode: '',
     stationAddress: '',
     warningDaysBeforeDue: 3,
-    locations: [
-      { id: 'loc-cas-30r', name: 'CAS 30R', sortOrder: 0 },
-      { id: 'loc-da', name: 'DA (Dopravní automobil)', sortOrder: 1 },
-      { id: 'loc-boat', name: 'Člun', sortOrder: 2 },
-      { id: 'loc-garage', name: 'Stanice · Garáž', sortOrder: 3 },
-      { id: 'loc-storage', name: 'Stanice · Sklad', sortOrder: 4 },
-      { id: 'loc-trailer', name: 'Technický přívěs', sortOrder: 5 },
-    ],
+    onboardingCompleted: true,
+    locations: [],
   });
+  const [pendingInvitationsForUser, setPendingInvitationsForUser] = useState<StationInvitation[]>(
+    []
+  );
+  const [inviteToken, setInviteToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('invite');
+    return t && t.trim() ? t.trim() : null;
+  });
+  const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
@@ -132,6 +154,16 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const isAdmin = user?.role === 'admin';
+  const canManageStation = canManageStationRole(user?.role);
+  const canEditEquipment = canEditEquipmentRole(user?.role);
+
+  const clearInviteFromUrl = useCallback(() => {
+    setInviteToken(null);
+    setInvitePreview(null);
+    if (window.location.search.includes('invite=')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -145,52 +177,84 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const loadData = useCallback(async () => {
-    try {
-      const data = await apiService.bootstrap();
+  // Load invite preview if URL contains ?invite=<token>
+  useEffect(() => {
+    if (!inviteToken) {
+      setInvitePreview(null);
+      return;
+    }
+    let active = true;
+    apiService
+      .previewInvitation(inviteToken)
+      .then((preview) => {
+        if (active) setInvitePreview(preview);
+      })
+      .catch(() => {
+        if (active) setInvitePreview({ valid: false, reason: 'Pozvánku se nepodařilo ověřit.' });
+      });
+    return () => {
+      active = false;
+    };
+  }, [inviteToken]);
+
+  const applyBootstrapPayload = useCallback(
+    (data: Awaited<ReturnType<typeof apiService.bootstrap>>) => {
       setUser(data.user);
       setStationSettings(data.stationSettings);
       setCategories(data.categories);
       setModels(data.models);
       setInventory(data.inventory);
       setLogs(data.logs);
+      setPendingInvitationsForUser(data.pendingInvitationsForUser ?? []);
       setDataError(null);
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Nepodařilo se načíst data inventáře.';
-      setDataError(msg);
-      pushToast('error', msg);
-    }
-  }, [pushToast]);
+    },
+    []
+  );
+
+  const loadData = useCallback(
+    async (explicitInviteToken?: string) => {
+      try {
+        const data = await apiService.bootstrap(explicitInviteToken);
+        applyBootstrapPayload(data);
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Nepodařilo se načíst data inventáře.';
+        setDataError(msg);
+        pushToast('error', msg);
+      }
+    },
+    [applyBootstrapPayload, pushToast]
+  );
 
   useEffect(() => {
     let active = true;
     const unsubscribe = subscribeAuthState(async (fbUser) => {
       if (!active) return;
 
+      // Never wipe out an active email+password session when Firebase reports no Google user
       if (!fbUser) {
-        setUser(null);
-        setCategories([]);
-        setModels([]);
-        setInventory([]);
-        setLogs([]);
+        if (!hasPasswordSession()) {
+          setUser(null);
+          setCategories([]);
+          setModels([]);
+          setInventory([]);
+          setLogs([]);
+          setPendingInvitationsForUser([]);
+        }
         setInitializing(false);
         return;
       }
 
       try {
-        const data = await apiService.bootstrap();
+        const data = await apiService.bootstrap(inviteToken || undefined);
         if (!active) return;
-        setUser(data.user);
-        setStationSettings(data.stationSettings);
-        setCategories(data.categories);
-        setModels(data.models);
-        setInventory(data.inventory);
-        setLogs(data.logs);
+        applyBootstrapPayload(data);
         setAuthError(null);
-        setDataError(null);
+        if (inviteToken && data.user.stationId) {
+          clearInviteFromUrl();
+        }
       } catch (err) {
         if (!active) return;
         const msg =
@@ -208,44 +272,139 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [pushToast]);
+  }, [applyBootstrapPayload, clearInviteFromUrl, inviteToken, pushToast]);
 
-  const handleAppGoogleSignIn = useCallback(async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      await googleSignIn();
-      const data = await apiService.bootstrap();
-      setUser(data.user);
-      setStationSettings(data.stationSettings);
-      setCategories(data.categories);
-      setModels(data.models);
-      setInventory(data.inventory);
-      setLogs(data.logs);
-      pushToast('success', `Přihlášeno ke stanici ${data.user.stationName}.`);
-    } catch (err) {
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Přihlášení účtem Google bylo zrušeno nebo se nezdařilo.';
-      setAuthError(message);
-      throw new Error(message);
-    } finally {
-      setAuthLoading(false);
-    }
-  }, [pushToast]);
+  const handlePasswordLogin = useCallback(
+    async (params: { email: string; password: string }) => {
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        await apiService.login(params);
+        const data = await apiService.bootstrap();
+        applyBootstrapPayload(data);
+        if (inviteToken && data.user.stationId) {
+          clearInviteFromUrl();
+        }
+        pushToast(
+          'success',
+          data.user.stationName
+            ? `Přihlášeno ke stanici ${data.user.stationName}.`
+            : 'Úspěšně přihlášeno.'
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message ? err.message : 'Přihlášení se nezdařilo.';
+        setAuthError(message);
+        throw new Error(message);
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [applyBootstrapPayload, clearInviteFromUrl, inviteToken, pushToast]
+  );
+
+  const handlePasswordRegister = useCallback(
+    async (params: { name: string; email: string; password: string; inviteToken?: string }) => {
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        await apiService.register(params);
+        const data = await apiService.bootstrap();
+        applyBootstrapPayload(data);
+        clearInviteFromUrl();
+        pushToast(
+          'success',
+          data.stationSettings.onboardingCompleted
+            ? `Účet vytvořen a připojen ke stanici ${data.user.stationName}.`
+            : 'Účet vytvořen. Nastavte nyní údaje své nové hasičské stanice.'
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message ? err.message : 'Registrace se nezdařila.';
+        setAuthError(message);
+        throw new Error(message);
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [applyBootstrapPayload, clearInviteFromUrl, pushToast]
+  );
+
+  const handleAppGoogleSignIn = useCallback(
+    async (tokenFromForm?: string) => {
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        await googleSignIn();
+        const effectiveInvite = tokenFromForm || inviteToken || undefined;
+        const data = await apiService.bootstrap(effectiveInvite);
+        applyBootstrapPayload(data);
+        if (effectiveInvite && data.user.stationId) {
+          clearInviteFromUrl();
+        }
+        pushToast(
+          'success',
+          data.user.stationName
+            ? `Přihlášeno ke stanici ${data.user.stationName}.`
+            : 'Přihlášeno účtem Google.'
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Přihlášení účtem Google bylo zrušeno nebo se nezdařilo.';
+        setAuthError(message);
+        throw new Error(message);
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [applyBootstrapPayload, clearInviteFromUrl, inviteToken, pushToast]
+  );
 
   const handleLogout = async () => {
-    await googleSignOut();
+    await signOutAll();
     setUser(null);
     setCategories([]);
     setModels([]);
     setInventory([]);
     setLogs([]);
+    setPendingInvitationsForUser([]);
     setSelectedItem(null);
     setQrModalItem(null);
     setShowSettingsModal(false);
+    setSelectedInventoryIds([]);
     setView('dashboard');
+  };
+
+  const handleAcceptPendingInvitation = async (token: string) => {
+    try {
+      const res = await apiService.acceptInvitation(token);
+      clearInviteFromUrl();
+      await loadData();
+      pushToast(
+        'success',
+        `Byli jste připojeni ke stanici ${res.user.stationName ?? ''}.`
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Nepodařilo se přijmout pozvánku.'
+      );
+    }
+  };
+
+  const handleCreateOwnStation = async () => {
+    try {
+      await apiService.createStationForSelf();
+      await loadData();
+      pushToast('success', 'Nová stanice byla založena. Dokončete prosím její nastavení.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Nepodařilo se založit novou stanici.'
+      );
+    }
   };
 
   const handleSaveSettings = async (payload: {
@@ -466,13 +625,13 @@ export default function App() {
   const resolveOrCreateGlobalModel = async (
     data: EquipmentFormData
   ): Promise<{ modelId: string; createdModel: GlobalEquipmentModel | null }> => {
-    if (data.newModelName) {
+    if (data.newModelName && isAdmin) {
       const created = await apiService.createModelFromCategoryDefaults({
         categoryId: data.categoryId,
         name: data.newModelName,
         manufacturer: data.newModelManufacturer,
         checkIntervalDays: data.maintenanceFrequency,
-        createdByAdmin: false, // Flag for Admin review so exact checks can be entered
+        createdByAdmin: true,
       });
       return { modelId: created.id, createdModel: created };
     }
@@ -494,6 +653,7 @@ export default function App() {
         location: data.location,
         maintenanceFrequency: data.maintenanceFrequency,
         notes: data.notes,
+        customChecks: data.customChecks ?? null,
         lastCheckDate: null,
         nextCheckDate: addDays(now, data.maintenanceFrequency).toISOString(),
         status: 'Needs Check',
@@ -518,8 +678,11 @@ export default function App() {
       } else {
         pushToast('success', `Vybavení „${newItem.name}“ (${newItem.id}) bylo přidáno.`);
       }
-    } catch {
-      pushToast('error', 'Nepodařilo se uložit nové vybavení.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Nepodařilo se uložit nové vybavení.'
+      );
     }
   };
 
@@ -550,6 +713,7 @@ export default function App() {
         location: data.location,
         maintenanceFrequency: data.maintenanceFrequency,
         notes: data.notes,
+        customChecks: data.customChecks ?? null,
         nextCheckDate,
       };
       const updatedItem: Equipment = {
@@ -557,7 +721,8 @@ export default function App() {
         status: computeEquipmentStatus(draftItem),
       };
 
-      if (selectedItem.id !== updatedItem.id) {
+      const idWasRenamed = selectedItem.id !== updatedItem.id;
+      if (idWasRenamed) {
         await apiService.renameEquipment(selectedItem.id, updatedItem);
       } else {
         await apiService.saveEquipment(updatedItem);
@@ -569,39 +734,30 @@ export default function App() {
       if (createdModel && isAdmin) {
         setNewlyCreatedModelPrompt(createdModel);
       }
-      pushToast('success', `Položka „${updatedItem.name}“ byla aktualizována.`);
-    } catch {
-      pushToast('error', 'Nepodařilo se aktualizovat vybavení.');
+      if (idWasRenamed) {
+        pushToast(
+          'success',
+          `Položka „${updatedItem.name}“ byla aktualizována s novým kódem ${updatedItem.id} — nezapomeňte vytisknout nový QR štítek.`
+        );
+      } else {
+        pushToast('success', `Položka „${updatedItem.name}“ byla aktualizována.`);
+      }
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Nepodařilo se aktualizovat vybavení.'
+      );
     }
   };
 
   const handlePerformCheck = async (logData: CheckFormData) => {
     if (!selectedItem) return;
 
-    const parsedCheckDate = logData.checkDate ? parseISO(logData.checkDate) : new Date();
-    const effectiveDate = Number.isNaN(parsedCheckDate.getTime()) ? new Date() : parsedCheckDate;
-    const checkDate = effectiveDate.toISOString();
-    const nextCheck = addDays(effectiveDate, selectedItem.maintenanceFrequency).toISOString();
-
-    const newLog: MaintenanceLog = {
-      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      equipmentId: selectedItem.id,
-      checkDate,
-      performedBy: logData.performedBy,
-      notes: logData.notes,
-      statusAfter: logData.statusAfter,
-      completedTasks: logData.completedTasks,
-    };
-
-    const updatedItem: Equipment = {
-      ...selectedItem,
-      lastCheckDate: checkDate,
-      nextCheckDate: nextCheck,
-      status: logData.statusAfter,
-    };
-
     try {
-      await Promise.all([apiService.saveLog(newLog), apiService.saveEquipment(updatedItem)]);
+      const { equipment: updatedItem } = await apiService.recordEquipmentCheck(
+        selectedItem.id,
+        logData
+      );
       await loadData();
       setSelectedItem(null);
       setView(returnView);
@@ -609,8 +765,11 @@ export default function App() {
         'success',
         `Kontrola pro „${updatedItem.name}“ uložena (${getStatusLabel(logData.statusAfter)}).`
       );
-    } catch {
-      pushToast('error', 'Nepodařilo se uložit záznam kontroly.');
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Nepodařilo se uložit záznam kontroly.'
+      );
     }
   };
 
@@ -700,13 +859,22 @@ export default function App() {
         setReturnView('inventory');
         setView('check');
         pushToast('info', `Načteno vybavení ${found.id} — ${found.name}.`);
-      } else if (isValidEquipmentId(normalized)) {
+        return;
+      }
+
+      const diag = diagnoseEquipmentId(normalized);
+      if (diag.validStructured && canEditEquipment) {
         setUnknownScannedId(normalized);
+      } else if (isValidEquipmentId(normalized) && !diag.validStructured) {
+        pushToast(
+          'error',
+          `Kód „${normalized}“ nebyl v inventáři nalezen a neprošel kontrolou formátu (možný překlep).`
+        );
       } else {
         pushToast('error', `Kód „${scannedId}“ neodpovídá žádné položce v inventáři.`);
       }
     },
-    [inventory, pushToast]
+    [inventory, canEditEquipment, pushToast]
   );
 
   const handleExportCsv = () => {
@@ -737,10 +905,43 @@ export default function App() {
   if (!user) {
     return (
       <LoginForm
+        onPasswordLogin={handlePasswordLogin}
+        onPasswordRegister={handlePasswordRegister}
         onGoogleSignIn={handleAppGoogleSignIn}
         loading={authLoading}
         externalError={authError}
+        inviteToken={inviteToken}
+        invitePreview={invitePreview}
       />
+    );
+  }
+
+  if (!user.stationId) {
+    return (
+      <>
+        <UnassignedStationView
+          user={user}
+          pendingInvitations={pendingInvitationsForUser}
+          onAcceptInvitation={handleAcceptPendingInvitation}
+          onCreateOwnStation={handleCreateOwnStation}
+          onLogout={handleLogout}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  if (!stationSettings.onboardingCompleted && canManageStation) {
+    return (
+      <>
+        <StationOnboarding
+          user={user}
+          initialSettings={stationSettings}
+          onComplete={handleSaveSettings}
+          onLogout={handleLogout}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
     );
   }
 
@@ -748,6 +949,8 @@ export default function App() {
     dashboard: { title: 'Přehled stanice', breadcrumb: 'Přehled' },
     inventory: { title: 'Inventář vybavení', breadcrumb: 'Inventář' },
     catalog: { title: 'Globální katalog', breadcrumb: 'Globální katalog' },
+    team: { title: 'Tým stanice', breadcrumb: 'Tým stanice' },
+    'admin-users': { title: 'Správa uživatelů', breadcrumb: 'Správa uživatelů' },
     add: { title: 'Nové vybavení', breadcrumb: 'Inventář / Přidat' },
     edit: { title: 'Úprava vybavení', breadcrumb: 'Inventář / Upravit' },
     check: { title: 'Záznam kontroly', breadcrumb: 'Inventář / Kontrola' },
@@ -794,6 +997,26 @@ export default function App() {
       icon: QrCode,
       isActive: view === 'qr-labels',
     },
+    ...(canManageStation
+      ? [
+          {
+            id: 'team' as View,
+            label: 'Tým stanice',
+            icon: Users,
+            isActive: view === 'team',
+          },
+        ]
+      : []),
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin-users' as View,
+            label: 'Správa uživatelů',
+            icon: Shield,
+            isActive: view === 'admin-users',
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -844,7 +1067,7 @@ export default function App() {
           <div className="px-2">
             <div className="truncate text-sm font-semibold text-slate-900">{user.name}</div>
             <div className="truncate text-xs text-slate-500">
-              {user.stationName} · {isAdmin ? 'Správce' : 'Člen'}
+              {user.stationName} · {getRoleLabel(user.role)}
             </div>
             {stationSettings.stationCode && (
               <div className="mt-0.5 truncate text-[11px] text-slate-400">
@@ -852,7 +1075,7 @@ export default function App() {
               </div>
             )}
           </div>
-          {isAdmin && (
+          {canManageStation && (
             <button
               type="button"
               onClick={() => setShowSettingsModal(true)}
@@ -907,19 +1130,30 @@ export default function App() {
               <span className="sm:hidden">Sken</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => openAddView()}
-              className="hidden min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 sm:inline-flex"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Přidat vybavení</span>
-            </button>
+            {canEditEquipment && (
+              <button
+                type="button"
+                onClick={() => openAddView()}
+                className="hidden min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 sm:inline-flex"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Přidat vybavení</span>
+              </button>
+            )}
 
             <SettingsMenu
               user={user}
               isAdmin={isAdmin}
+              canManageStation={canManageStation}
               onOpenSettings={() => setShowSettingsModal(true)}
+              onOpenTeam={() => {
+                setSelectedItem(null);
+                setView('team');
+              }}
+              onOpenAdminUsers={() => {
+                setSelectedItem(null);
+                setView('admin-users');
+              }}
               onOpenCatalog={() => {
                 setSelectedItem(null);
                 setView('catalog');
@@ -964,7 +1198,10 @@ export default function App() {
               </div>
 
               {/* Quick Actions Bar */}
-              <section aria-label="Rychlé akce" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <section
+                aria-label="Rychlé akce"
+                className={`grid grid-cols-2 gap-3 ${canEditEquipment ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}
+              >
                 <button
                   type="button"
                   onClick={() => setShowQuickCheckPicker(true)}
@@ -997,21 +1234,23 @@ export default function App() {
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => openAddView()}
-                  className="flex min-h-[64px] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-left text-slate-900 transition-colors hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
-                >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                    <Plus className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold">Přidat vybavení</div>
-                    <div className="hidden truncate text-xs text-slate-500 sm:block">
-                      Nový kus do inventáře
+                {canEditEquipment && (
+                  <button
+                    type="button"
+                    onClick={() => openAddView()}
+                    className="flex min-h-[64px] items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-left text-slate-900 transition-colors hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                      <Plus className="h-5 w-5" />
                     </div>
-                  </div>
-                </button>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold">Přidat vybavení</div>
+                      <div className="hidden truncate text-xs text-slate-500 sm:block">
+                        Nový kus do inventáře
+                      </div>
+                    </div>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1316,14 +1555,16 @@ export default function App() {
                     <QrCode className="h-3.5 w-3.5" />
                     <span>Tisk QR štítků</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => openAddView()}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 sm:hidden"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>Přidat</span>
-                  </button>
+                  {canEditEquipment && (
+                    <button
+                      type="button"
+                      onClick={() => openAddView()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 sm:hidden"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>Přidat</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1392,8 +1633,8 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Contextual Bulk Action Bar */}
-              {selectedInventoryItems.length > 0 && (
+              {/* Contextual Bulk Action Bar (Specialist / Manager / Admin only) */}
+              {canEditEquipment && selectedInventoryItems.length > 0 && (
                 <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs sm:flex-row sm:items-center">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold text-slate-900">
@@ -1476,13 +1717,15 @@ export default function App() {
                         Zrušit filtry
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => openAddView()}
-                      className="min-h-[40px] whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
-                    >
-                      Přidat vybavení
-                    </button>
+                    {canEditEquipment && (
+                      <button
+                        type="button"
+                        onClick={() => openAddView()}
+                        className="min-h-[40px] whitespace-nowrap rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+                      >
+                        Přidat vybavení
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1493,19 +1736,21 @@ export default function App() {
                       <table className="w-full border-collapse text-left">
                         <thead>
                           <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                            <th className="w-11 py-3 pr-2 pl-5">
-                              <input
-                                type="checkbox"
-                                checked={allFilteredSelected}
-                                ref={(el) => {
-                                  if (el) el.indeterminate = someFilteredSelected;
-                                }}
-                                onChange={toggleSelectAllFiltered}
-                                aria-label="Vybrat všechny zobrazené položky"
-                                className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
-                              />
-                            </th>
-                            <th className="px-3 py-3">ID / ev.č.</th>
+                            {canEditEquipment && (
+                              <th className="w-11 py-3 pr-2 pl-5">
+                                <input
+                                  type="checkbox"
+                                  checked={allFilteredSelected}
+                                  ref={(el) => {
+                                    if (el) el.indeterminate = someFilteredSelected;
+                                  }}
+                                  onChange={toggleSelectAllFiltered}
+                                  aria-label="Vybrat všechny zobrazené položky"
+                                  className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
+                                />
+                              </th>
+                            )}
+                            <th className={`px-3 py-3 ${!canEditEquipment ? 'pl-5' : ''}`}>ID / ev.č.</th>
                             <th className="px-3 py-3">Vybavení a globální model</th>
                             <th className="px-3 py-3">Umístění</th>
                             <th className="px-3 py-3">Příští kontrola</th>
@@ -1517,7 +1762,7 @@ export default function App() {
                           {filteredInventory.map((item) => {
                             const cat = categoryMap[item.categoryId];
                             const model = modelMap[item.modelId];
-                            const isSelected = selectedInventoryIds.includes(item.id);
+                            const isSelected = canEditEquipment && selectedInventoryIds.includes(item.id);
                             return (
                               <tr
                                 key={item.id}
@@ -1525,16 +1770,18 @@ export default function App() {
                                   isSelected ? 'bg-red-50/40' : 'hover:bg-slate-50/75'
                                 }`}
                               >
-                                <td className="w-11 py-3.5 pr-2 pl-5 align-middle">
-                                  <input
-                                    type="checkbox"
-                                    checked={isSelected}
-                                    onChange={() => toggleSelectItem(item.id)}
-                                    aria-label={`Vybrat ${item.name}`}
-                                    className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
-                                  />
-                                </td>
-                                <td className="px-3 py-3.5 align-middle">
+                                {canEditEquipment && (
+                                  <td className="w-11 py-3.5 pr-2 pl-5 align-middle">
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      onChange={() => toggleSelectItem(item.id)}
+                                      aria-label={`Vybrat ${item.name}`}
+                                      className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-red-600"
+                                    />
+                                  </td>
+                                )}
+                                <td className={`px-3 py-3.5 align-middle ${!canEditEquipment ? 'pl-5' : ''}`}>
                                   <div className="font-mono text-xs font-semibold text-slate-800 tabular-nums">
                                     {item.id}
                                   </div>
@@ -1605,15 +1852,17 @@ export default function App() {
                                     >
                                       <History className="h-3.5 w-3.5" />
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditView(item)}
-                                      title="Upravit vybavení"
-                                      aria-label={`Upravit ${item.name}`}
-                                      className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                    </button>
+                                    {canEditEquipment && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditView(item)}
+                                        title="Upravit vybavení"
+                                        aria-label={`Upravit ${item.name}`}
+                                        className="flex h-[34px] w-[34px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -1626,26 +1875,28 @@ export default function App() {
 
                   {/* Mobile Cards List */}
                   <div className="space-y-3 md:hidden">
-                    <div className="flex items-center justify-between px-1">
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
-                        <input
-                          type="checkbox"
-                          checked={allFilteredSelected}
-                          onChange={toggleSelectAllFiltered}
-                          className="h-4 w-4 rounded border-slate-300 accent-red-600"
-                        />
-                        <span>Vybrat vše ({filteredInventory.length})</span>
-                      </label>
-                    </div>
+                    {canEditEquipment && (
+                      <div className="flex items-center justify-between px-1">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredSelected}
+                            onChange={toggleSelectAllFiltered}
+                            className="h-4 w-4 rounded border-slate-300 accent-red-600"
+                          />
+                          <span>Vybrat vše ({filteredInventory.length})</span>
+                        </label>
+                      </div>
+                    )}
                     {filteredInventory.map((item) => (
                       <EquipmentCard
                         key={item.id}
                         item={item}
                         categoryName={categoryMap[item.categoryId]?.name ?? 'Ostatní'}
                         modelName={modelMap[item.modelId]?.name}
-                        selected={selectedInventoryIds.includes(item.id)}
-                        onToggleSelect={toggleSelectItem}
-                        onEdit={openEditView}
+                        selected={canEditEquipment && selectedInventoryIds.includes(item.id)}
+                        onToggleSelect={canEditEquipment ? toggleSelectItem : undefined}
+                        onEdit={canEditEquipment ? openEditView : undefined}
                         onCheck={(eq) => openCheckView(eq, 'inventory')}
                         onHistory={openHistoryView}
                         onShowQr={setQrModalItem}
@@ -1673,8 +1924,28 @@ export default function App() {
             />
           )}
 
+          {/* STATION TEAM VIEW (Manager / Admin) */}
+          {view === 'team' && canManageStation && (
+            <StationTeamView
+              currentUser={user}
+              stationName={stationSettings.stationName || user.stationName || ''}
+              onNotify={pushToast}
+            />
+          )}
+
+          {/* ADMIN USERS VIEW (Admin only) */}
+          {view === 'admin-users' && isAdmin && (
+            <AdminUsersView
+              currentUser={user}
+              onNotify={pushToast}
+              onSelfUpdated={async () => {
+                await loadData();
+              }}
+            />
+          )}
+
           {/* ADD VIEW */}
-          {view === 'add' && (
+          {view === 'add' && canEditEquipment && (
             <EquipmentForm
               key={duplicateSource ? `dup-${duplicateSource.id}` : `add-${prefillAddId ?? 'new'}`}
               duplicateFrom={duplicateSource ?? undefined}
@@ -1684,6 +1955,7 @@ export default function App() {
               models={models}
               stationLocations={stationSettings.locations}
               isAdmin={isAdmin}
+              canManageLocations={canManageStation}
               onSubmit={handleAddEquipment}
               onCancel={() => {
                 setPrefillAddId(undefined);
@@ -1691,12 +1963,12 @@ export default function App() {
                 setView('inventory');
               }}
               onEditModelInCatalog={openModelInCatalog}
-              onManageLocations={isAdmin ? () => setShowSettingsModal(true) : undefined}
+              onManageLocations={canManageStation ? () => setShowSettingsModal(true) : undefined}
             />
           )}
 
           {/* EDIT VIEW */}
-          {view === 'edit' && selectedItem && (
+          {view === 'edit' && canEditEquipment && selectedItem && (
             <EquipmentForm
               key={`edit-${selectedItem.id}`}
               initialData={selectedItem}
@@ -1705,6 +1977,7 @@ export default function App() {
               models={models}
               stationLocations={stationSettings.locations}
               isAdmin={isAdmin}
+              canManageLocations={canManageStation}
               onSubmit={handleUpdateEquipment}
               onCancel={() => {
                 setSelectedItem(null);
@@ -1713,7 +1986,7 @@ export default function App() {
               onDelete={(item) => setPendingDelete(item)}
               onDuplicate={openDuplicateView}
               onEditModelInCatalog={openModelInCatalog}
-              onManageLocations={isAdmin ? () => setShowSettingsModal(true) : undefined}
+              onManageLocations={canManageStation ? () => setShowSettingsModal(true) : undefined}
             />
           )}
 
@@ -1764,7 +2037,7 @@ export default function App() {
               items={inventory}
               categoryMap={categoryMap}
               modelMap={modelMap}
-              stationName={user.stationName}
+              stationName={user.stationName || ''}
               onSelectEquipment={(item) => setQrModalItem(item)}
             />
           )}
@@ -1836,7 +2109,11 @@ export default function App() {
 
       {/* Modals & Overlays */}
       {showScanner && (
-        <Scanner onScan={handleScan} onClose={() => setShowScanner(false)} />
+        <Scanner
+          existingIds={inventory.map((i) => i.id)}
+          onScan={handleScan}
+          onClose={() => setShowScanner(false)}
+        />
       )}
 
       <QuickCheckModal
@@ -1852,10 +2129,14 @@ export default function App() {
           setShowQuickCheckPicker(false);
           setShowScanner(true);
         }}
-        onAddEquipment={() => {
-          setShowQuickCheckPicker(false);
-          openAddView();
-        }}
+        onAddEquipment={
+          canEditEquipment
+            ? () => {
+                setShowQuickCheckPicker(false);
+                openAddView();
+              }
+            : undefined
+        }
         onClose={() => setShowQuickCheckPicker(false)}
       />
 
@@ -1863,7 +2144,7 @@ export default function App() {
         equipment={qrModalItem}
         categoryName={qrModalItem ? categoryMap[qrModalItem.categoryId]?.name : undefined}
         modelName={qrModalItem ? modelMap[qrModalItem.modelId]?.name : undefined}
-        stationName={user.stationName}
+        stationName={user.stationName || ''}
         onClose={() => setQrModalItem(null)}
       />
 
@@ -1918,7 +2199,7 @@ export default function App() {
         onCancel={() => setNewlyCreatedModelPrompt(null)}
       />
 
-      {isAdmin && (
+      {canManageStation && (
         <SettingsModal
           open={showSettingsModal}
           user={user}
@@ -1934,15 +2215,17 @@ export default function App() {
         />
       )}
 
-      <BulkCheckModal
-        open={showBulkCheckModal && canBulkCheck}
-        items={selectedInventoryItems}
-        categoryMap={categoryMap}
-        modelMap={modelMap}
-        defaultPerformer={user.name}
-        onSubmit={handleBulkCheckSubmit}
-        onClose={() => setShowBulkCheckModal(false)}
-      />
+      {canEditEquipment && (
+        <BulkCheckModal
+          open={showBulkCheckModal && canBulkCheck}
+          items={selectedInventoryItems}
+          categoryMap={categoryMap}
+          modelMap={modelMap}
+          defaultPerformer={user.name}
+          onSubmit={handleBulkCheckSubmit}
+          onClose={() => setShowBulkCheckModal(false)}
+        />
+      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

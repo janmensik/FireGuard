@@ -1,18 +1,21 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { ensureAppSeeded, getOrCreateUser, type DbUserWithStation } from '../db/repository.ts';
+import { isSessionToken, verifySessionToken } from '../lib/authCrypto.ts';
+import {
+  DomainError,
+  ensureAppSeeded,
+  getOrCreateGoogleUser,
+  getUserByUid,
+  type DbUserWithStation,
+} from '../db/repository.ts';
 
 export interface AuthRequest extends Request {
   firebaseUser?: DecodedIdToken;
   dbUser?: DbUserWithStation;
 }
 
-export const requireAuth = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Neautorizovaný přístup: chybí ověřovací token.' });
@@ -26,18 +29,49 @@ export const requireAuth = async (
   }
 
   try {
+    await ensureAppSeeded();
+
+    // 1. Server-issued email+password session token
+    if (isSessionToken(token)) {
+      const payload = verifySessionToken(token);
+      if (!payload) {
+        res.status(401).json({ error: 'Neplatné nebo vypršelé přihlášení. Přihlaste se prosím znovu.' });
+        return;
+      }
+      const dbUser = await getUserByUid(payload.uid);
+      if (!dbUser) {
+        res.status(401).json({ error: 'Uživatelský účet nebyl nalezen. Přihlaste se prosím znovu.' });
+        return;
+      }
+      req.dbUser = dbUser;
+      next();
+      return;
+    }
+
+    // 2. Google OAuth (Firebase ID token)
     const decodedToken = await adminAuth.verifyIdToken(token);
     req.firebaseUser = decodedToken;
 
-    await ensureAppSeeded();
-    const dbUser = await getOrCreateUser({
+    const rawInviteHeader = req.headers['x-invite-token'];
+    const inviteToken =
+      typeof rawInviteHeader === 'string' && rawInviteHeader.trim()
+        ? rawInviteHeader.trim()
+        : undefined;
+
+    const dbUser = await getOrCreateGoogleUser({
       uid: decodedToken.uid,
       email: decodedToken.email || `${decodedToken.uid}@fireguard.local`,
       displayName: decodedToken.name,
+      emailVerified: Boolean(decodedToken.email_verified),
+      inviteToken,
     });
     req.dbUser = dbUser;
     next();
   } catch (error) {
+    if (error instanceof DomainError) {
+      res.status(error.statusCode).json({ error: error.message });
+      return;
+    }
     console.error('Auth middleware error:', error);
     const message =
       error instanceof Error && error.message.includes('Database')
@@ -48,14 +82,50 @@ export const requireAuth = async (
   }
 };
 
-export const requireAdmin = (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export const requireStation = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.dbUser?.stationId) {
+    res.status(403).json({
+      error: 'Váš účet není připojen k žádné hasičské stanici.',
+    });
+    return;
+  }
+  next();
+};
+
+export const requireAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
   if (!req.dbUser || req.dbUser.role !== 'admin') {
     res.status(403).json({
-      error: 'Tato operace vyžaduje oprávnění správce stanice.',
+      error: 'Tato operace vyžaduje oprávnění globálního administrátora (Admin).',
+    });
+    return;
+  }
+  next();
+};
+
+export const requireManager = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (
+    !req.dbUser ||
+    !req.dbUser.stationId ||
+    (req.dbUser.role !== 'admin' && req.dbUser.role !== 'manager')
+  ) {
+    res.status(403).json({
+      error: 'Tato operace vyžaduje oprávnění správce stanice (Správce nebo Admin).',
+    });
+    return;
+  }
+  next();
+};
+
+export const requireSpecialist = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (
+    !req.dbUser ||
+    !req.dbUser.stationId ||
+    (req.dbUser.role !== 'admin' &&
+      req.dbUser.role !== 'manager' &&
+      req.dbUser.role !== 'specialist')
+  ) {
+    res.status(403).json({
+      error: 'Tato operace vyžaduje oprávnění technika nebo správce stanice.',
     });
     return;
   }

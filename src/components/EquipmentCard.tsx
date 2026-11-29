@@ -15,7 +15,7 @@ interface EquipmentCardProps {
   modelName?: string;
   selected?: boolean;
   onToggleSelect?: (id: string) => void;
-  onEdit: (item: Equipment) => void;
+  onEdit?: (item: Equipment) => void;
   onCheck: (item: Equipment) => void;
   onHistory: (item: Equipment) => void;
   onShowQr: (item: Equipment) => void;
@@ -132,15 +132,17 @@ const EquipmentCard: React.FC<EquipmentCardProps> = ({
           >
             <History className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => onEdit(item)}
-            title="Upravit vybavení"
-            aria-label={`Upravit ${item.name}`}
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-          >
-            <Pencil className="h-4 w-4" />
-          </button>
+          {onEdit && (
+            <button
+              type="button"
+              onClick={() => onEdit(item)}
+              title="Upravit vybavení"
+              aria-label={`Upravit ${item.name}`}
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
     </article>

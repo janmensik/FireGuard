@@ -7,22 +7,28 @@ import {
   MapPin,
   Plus,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Trash2,
   UserCheck,
 } from 'lucide-react';
+import { COMMON_PERFORMER_ROLES } from '../data/jsdhoDefaults';
 import {
   Equipment,
   EquipmentCategory,
   EquipmentFormData,
   GlobalEquipmentModel,
+  PeriodicalCheckTask,
   StationLocation,
 } from '../types';
 import {
+  diagnoseEquipmentId,
   formatIntervalDays,
   formatTaskPrimaryInterval,
   generateEquipmentId,
+  isStructuredEquipmentId,
   isValidEquipmentId,
+  isValidPlacePrefix,
   sanitizeEquipmentId,
 } from '../utils';
 
@@ -35,6 +41,7 @@ interface EquipmentFormProps {
   models: GlobalEquipmentModel[];
   stationLocations: StationLocation[];
   isAdmin: boolean;
+  canManageLocations: boolean;
   onSubmit: (data: EquipmentFormData) => void;
   onCancel: () => void;
   onDelete?: (item: Equipment) => void;
@@ -54,6 +61,16 @@ const INTERVAL_PRESETS = [
 
 const NEW_MODEL_SENTINEL = '__CREATE_NEW_MODEL__';
 
+const createEmptyCustomTask = (defaultInterval = 30): PeriodicalCheckTask => ({
+  id: `custom-task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  title: '',
+  intervalDays: defaultInterval,
+  kind: 'check',
+  afterEachUsage: false,
+  performedByRole: '',
+  instructions: '',
+});
+
 const EquipmentForm: React.FC<EquipmentFormProps> = ({
   initialData,
   duplicateFrom,
@@ -63,6 +80,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   models,
   stationLocations,
   isAdmin,
+  canManageLocations,
   onSubmit,
   onCancel,
   onDelete,
@@ -74,24 +92,13 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   const defaultCategoryId = sourceItem?.categoryId || categories[0]?.id || '';
   const initialModelsForCat = models.filter((m) => m.categoryId === defaultCategoryId);
   const defaultModelId =
-    sourceItem?.modelId || initialModelsForCat[0]?.id || NEW_MODEL_SENTINEL;
+    sourceItem?.modelId ||
+    initialModelsForCat[0]?.id ||
+    (isAdmin ? NEW_MODEL_SENTINEL : '');
 
   const initialCat = categories.find((c) => c.id === defaultCategoryId);
   const initialMod = models.find((m) => m.id === defaultModelId);
 
-  const [id, setId] = useState(
-    initialData?.id ||
-      (initialId && isValidEquipmentId(initialId) ? initialId : generateEquipmentId(existingIds))
-  );
-  const [categoryId, setCategoryId] = useState(defaultCategoryId);
-  const [modelSelection, setModelSelection] = useState(defaultModelId);
-  const [newModelName, setNewModelName] = useState('');
-  const [newModelManufacturer, setNewModelManufacturer] = useState('');
-  const [name, setName] = useState(sourceItem?.name || initialMod?.name || '');
-  const [nameWasEditedManually, setNameWasEditedManually] = useState(Boolean(sourceItem));
-  // Intentionally leave Evidenční číslo and Výrobní číslo empty when creating a copy
-  const [inventoryNumber, setInventoryNumber] = useState(initialData?.inventoryNumber || '');
-  const [serialNumber, setSerialNumber] = useState(initialData?.serialNumber || '');
   const resolvedInitialLocationId = (() => {
     if (
       sourceItem?.locationId &&
@@ -106,9 +113,37 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       if (byName) return byName.id;
       return '__LEGACY__';
     }
+    if (initialId && initialId.length >= 2) {
+      const prefixFromScan = initialId.slice(0, 2).toUpperCase();
+      const byPrefix = stationLocations.find(
+        (loc) => (loc.codePrefix || '').trim().toUpperCase() === prefixFromScan
+      );
+      if (byPrefix) return byPrefix.id;
+    }
     return stationLocations[0]?.id || '';
   })();
 
+  const initialLocationObj = stationLocations.find((loc) => loc.id === resolvedInitialLocationId);
+
+  const [id, setId] = useState(() => {
+    if (initialData?.id) return initialData.id;
+    if (initialId && isStructuredEquipmentId(initialId)) {
+      return initialId.trim().toUpperCase();
+    }
+    return generateEquipmentId(existingIds, initialLocationObj?.codePrefix);
+  });
+  const [idWasEditedManually, setIdWasEditedManually] = useState(
+    Boolean(initialData || (initialId && isStructuredEquipmentId(initialId)))
+  );
+  const [categoryId, setCategoryId] = useState(defaultCategoryId);
+  const [modelSelection, setModelSelection] = useState(defaultModelId);
+  const [newModelName, setNewModelName] = useState('');
+  const [newModelManufacturer, setNewModelManufacturer] = useState('');
+  const [name, setName] = useState(sourceItem?.name || initialMod?.name || '');
+  const [nameWasEditedManually, setNameWasEditedManually] = useState(Boolean(sourceItem));
+  // Intentionally leave Evidenční číslo and Výrobní číslo empty when creating a copy
+  const [inventoryNumber, setInventoryNumber] = useState(initialData?.inventoryNumber || '');
+  const [serialNumber, setSerialNumber] = useState(initialData?.serialNumber || '');
   const [locationId, setLocationId] = useState(resolvedInitialLocationId);
   const legacyLocationName =
     resolvedInitialLocationId === '__LEGACY__' ? sourceItem?.location?.trim() || '' : '';
@@ -121,6 +156,11 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     )
   );
   const [notes, setNotes] = useState(sourceItem?.notes || '');
+  const [customChecks, setCustomChecks] = useState<PeriodicalCheckTask[] | null>(
+    Array.isArray(sourceItem?.customChecks)
+      ? sourceItem.customChecks.map((t) => ({ ...t }))
+      : null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const selectedCategory = useMemo(
@@ -136,14 +176,14 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     [models, categoryId]
   );
 
-  const isCreatingNewModel = modelSelection === NEW_MODEL_SENTINEL;
+  const isCreatingNewModel = isAdmin && modelSelection === NEW_MODEL_SENTINEL;
 
   const selectedModel = useMemo(
     () => (isCreatingNewModel ? null : models.find((m) => m.id === modelSelection) || null),
     [isCreatingNewModel, models, modelSelection]
   );
 
-  const previewTasks = selectedModel
+  const globalTasks = selectedModel
     ? selectedModel.periodicalChecks
     : selectedCategory?.defaultTasks ?? [];
 
@@ -163,7 +203,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
         setName(firstModel.name);
       }
     } else {
-      setModelSelection(NEW_MODEL_SENTINEL);
+      setModelSelection(isAdmin ? NEW_MODEL_SENTINEL : '');
       setFrequencyInput(String(nextCat?.defaultCheckIntervalDays ?? 30));
       if (!nameWasEditedManually) {
         setName('');
@@ -175,7 +215,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     setModelSelection(nextModelValue);
     setError(null);
 
-    if (nextModelValue === NEW_MODEL_SENTINEL) {
+    if (isAdmin && nextModelValue === NEW_MODEL_SENTINEL) {
       if (selectedCategory) {
         setFrequencyInput(String(selectedCategory.defaultCheckIntervalDays));
       }
@@ -201,9 +241,72 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     }
   };
 
-  const handleGenerateId = () => {
-    setId(generateEquipmentId(existingIds));
+  const selectedLocationObj = useMemo(
+    () => stationLocations.find((loc) => loc.id === locationId) || null,
+    [stationLocations, locationId]
+  );
+
+  const selectedLocationPrefix = useMemo(() => {
+    const p = (selectedLocationObj?.codePrefix || '').trim().toUpperCase();
+    return isValidPlacePrefix(p) ? p : null;
+  }, [selectedLocationObj]);
+
+  const idDiagnostics = useMemo(() => diagnoseEquipmentId(id), [id]);
+  const isKeepingExistingId = Boolean(initialData && id.trim().toUpperCase() === initialData.id.toUpperCase());
+  const hasMovedPlaceOnEdit =
+    Boolean(initialData) &&
+    locationId !== resolvedInitialLocationId &&
+    Boolean(selectedLocationPrefix);
+  const showMovePlaceCodePrompt =
+    hasMovedPlaceOnEdit &&
+    Boolean(selectedLocationPrefix) &&
+    id.slice(0, 2).toUpperCase() !== selectedLocationPrefix;
+
+  const handleLocationChange = (nextLocationId: string) => {
+    setLocationId(nextLocationId);
     setError(null);
+    if (!initialData && !idWasEditedManually) {
+      const nextLoc = stationLocations.find((loc) => loc.id === nextLocationId);
+      setId(generateEquipmentId(existingIds, nextLoc?.codePrefix));
+    }
+  };
+
+  const handleGenerateId = () => {
+    setId(generateEquipmentId(existingIds, selectedLocationObj?.codePrefix));
+    setIdWasEditedManually(false);
+    setError(null);
+  };
+
+  const handleEnableCustomChecks = () => {
+    const base =
+      globalTasks.length > 0
+        ? globalTasks.map((t, idx) => ({
+            ...t,
+            id: `custom-task-${Date.now()}-${idx}`,
+          }))
+        : [createEmptyCustomTask(Number.parseInt(frequencyInput, 10) || 30)];
+    setCustomChecks(base);
+  };
+
+  const handleResetCustomChecks = () => {
+    setCustomChecks(null);
+  };
+
+  const handleAddCustomTask = () => {
+    setCustomChecks((prev) => [
+      ...(prev ?? []),
+      createEmptyCustomTask(Number.parseInt(frequencyInput, 10) || 30),
+    ]);
+  };
+
+  const handleUpdateCustomTask = (taskId: string, patch: Partial<PeriodicalCheckTask>) => {
+    setCustomChecks((prev) =>
+      prev ? prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t)) : prev
+    );
+  };
+
+  const handleRemoveCustomTask = (taskId: string) => {
+    setCustomChecks((prev) => (prev ? prev.filter((t) => t.id !== taskId) : prev));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -211,9 +314,35 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     setError(null);
 
     const normalizedId = sanitizeEquipmentId(id);
-    if (!isValidEquipmentId(normalizedId)) {
-      setError('ID vybavení musí mít přesně 6 znaků (velká písmena A–Z a číslice 0–9).');
-      return;
+    const keepingOriginal = Boolean(
+      initialData && normalizedId === initialData.id.trim().toUpperCase()
+    );
+
+    if (keepingOriginal) {
+      if (!isValidEquipmentId(normalizedId)) {
+        setError('ID vybavení musí mít přesně 6 znaků.');
+        return;
+      }
+    } else {
+      const diag = diagnoseEquipmentId(normalizedId);
+      if (!diag.validLegacyFormat) {
+        setError('ID vybavení musí mít přesně 6 znaků.');
+        return;
+      }
+      if (diag.excludedChars.length > 0) {
+        setError(
+          `Nový kód nesmí obsahovat matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, L, U, 5, S, 8, B.`
+        );
+        return;
+      }
+      if (!diag.validStructured) {
+        setError(
+          diag.expectedCheckChar
+            ? `Neplatný kontrolní znak na 6. pozici (očekáváno „${diag.expectedCheckChar}“). Opravte kód nebo vygenerujte nový.`
+            : 'Neplatný 6znakový kód. Vygenerujte prosím kód pomocí tlačítka vedle pole.'
+        );
+        return;
+      }
     }
 
     const isDuplicate =
@@ -232,6 +361,13 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     const trimmedNewModelName = newModelName.trim();
     if (isCreatingNewModel && !trimmedNewModelName) {
       setError('Zadejte přesný název nového modelu (např. ECHO CS-281WES).');
+      return;
+    }
+
+    if (!isCreatingNewModel && !modelSelection) {
+      setError(
+        'Vyberte model z globálního seznamu. Nové globální modely může přidávat pouze globální Admin.'
+      );
       return;
     }
 
@@ -256,6 +392,26 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       return;
     }
 
+    const sanitizedCustomChecks: PeriodicalCheckTask[] | null =
+      customChecks === null
+        ? null
+        : customChecks
+            .map((t) => {
+              const parsedDays = Number(t.intervalDays);
+              const safeDays = Number.isFinite(parsedDays)
+                ? Math.max(0, Math.min(3650, Math.round(parsedDays)))
+                : 0;
+              return {
+                ...t,
+                title: t.title.trim(),
+                intervalDays: safeDays,
+                afterEachUsage: Boolean(t.afterEachUsage),
+                performedByRole: t.performedByRole?.trim() || undefined,
+                instructions: t.instructions?.trim() || undefined,
+              };
+            })
+            .filter((t) => t.title.length > 0);
+
     onSubmit({
       id: normalizedId,
       name: trimmedName,
@@ -269,6 +425,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       location: resolvedLocationName,
       maintenanceFrequency: parsedFrequency,
       notes: notes.trim(),
+      customChecks: sanitizedCustomChecks,
     });
   };
 
@@ -295,7 +452,9 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
           <p className="mt-1 text-sm text-slate-500">
             {duplicateFrom && !initialData
               ? `Předvyplněno podle položky „${duplicateFrom.name}“ (${duplicateFrom.id}). Doplňte případně ev.č. a výrobní číslo — nový kus se uloží až po kliknutí na „Přidat do inventáře“.`
-              : 'Vyberte kategorii a přesný model z globálního katalogu, nebo založte nový model s výchozími periodickými kontrolami.'}
+              : isAdmin
+                ? 'Vyberte kategorii a přesný model z globálního katalogu, případně založte nový globální model.'
+                : 'Vyberte kategorii a přesný model z globálního katalogu. Periodické kontroly můžete volitelně přizpůsobit přímo pro tento kus.'}
           </p>
         </div>
 
@@ -331,7 +490,8 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                 </select>
                 {selectedCategory && (
                   <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                    Výchozí pro typ: kontrola každých {formatIntervalDays(selectedCategory.defaultCheckIntervalDays)} ·{' '}
+                    Výchozí pro typ: kontrola každých{' '}
+                    {formatIntervalDays(selectedCategory.defaultCheckIntervalDays)} ·{' '}
                     {selectedCategory.defaultTasks.length} kontrolních bodů
                   </p>
                 )}
@@ -347,27 +507,38 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                   onChange={(e) => handleModelChange(e.target.value)}
                   className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
                 >
+                  {categoryModels.length === 0 && !isAdmin && (
+                    <option value="">V této kategorii zatím není žádný globální model</option>
+                  )}
                   {categoryModels.map((mod) => (
                     <option key={mod.id} value={mod.id}>
                       {mod.name} ({formatIntervalDays(mod.checkIntervalDays)})
                     </option>
                   ))}
-                  <option value={NEW_MODEL_SENTINEL}>+ Vytvořit nový model v této kategorii...</option>
+                  {isAdmin && (
+                    <option value={NEW_MODEL_SENTINEL}>
+                      + Vytvořit nový globální model v této kategorii...
+                    </option>
+                  )}
                 </select>
                 <div className="mt-1 flex items-center justify-between gap-2 text-xs">
-                  {!isCreatingNewModel ? (
-                    <button
-                      type="button"
-                      onClick={() => handleModelChange(NEW_MODEL_SENTINEL)}
-                      className="inline-flex items-center gap-1 font-medium text-red-600 hover:text-red-700"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Model není v seznamu? Přidat nový</span>
-                    </button>
+                  {isAdmin ? (
+                    !isCreatingNewModel ? (
+                      <button
+                        type="button"
+                        onClick={() => handleModelChange(NEW_MODEL_SENTINEL)}
+                        className="inline-flex items-center gap-1 font-medium text-red-600 hover:text-red-700"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Přidat nový globální model</span>
+                      </button>
+                    ) : (
+                      <span className="text-slate-500">
+                        Vytvoří se globální položka pod typem {selectedCategory?.name}
+                      </span>
+                    )
                   ) : (
-                    <span className="text-slate-500">
-                      Vytvoří se globální položka pod typem {selectedCategory?.name}
-                    </span>
+                    <span className="text-slate-400">Globální katalog spravuje Admin</span>
                   )}
 
                   {selectedModel && isAdmin && onEditModelInCatalog && (
@@ -384,8 +555,8 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
               </div>
             </div>
 
-            {/* Inline New Global Model Creation */}
-            {isCreatingNewModel && (
+            {/* Inline New Global Model Creation (Admin only) */}
+            {isAdmin && isCreatingNewModel && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-sm font-semibold text-slate-900">
@@ -431,61 +602,204 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                     />
                   </div>
                 </div>
-                <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
-                  Po uložení vznikne globální položka modelu v katalogu. Správce (Admin) k ní poté může doplnit přesné periodické kontroly a údržbu platné pro všechny kusy tohoto modelu.
-                </p>
               </div>
             )}
 
-            {/* Preview of Periodical Checks & Maintenance for chosen model/category */}
-            {previewTasks.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-                    <CheckSquare className="h-3.5 w-3.5 text-slate-500" />
-                    <span>
-                      {selectedModel
-                        ? `Předepsané kontroly pro ${selectedModel.name}`
-                        : `Výchozí kontroly pro typ ${selectedCategory?.name}`}
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
-                    {previewTasks.length} úkonů
+            {/* Periodical Checks: Inherited Global OR Custom Per-Item Override */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                  <CheckSquare className="h-3.5 w-3.5 text-slate-500" />
+                  <span>
+                    {customChecks !== null
+                      ? 'Vlastní periodické kontroly pro tento kus'
+                      : selectedModel
+                        ? `Globální kontroly pro ${selectedModel.name}`
+                        : `Výchozí kontroly pro typ ${selectedCategory?.name ?? ''}`}
                   </span>
                 </div>
-                <ul className="mt-2.5 space-y-1.5 text-xs text-slate-600">
-                  {previewTasks.map((task) => {
-                    const primaryInterval = formatTaskPrimaryInterval(task);
-                    return (
-                      <li key={task.id} className="space-y-0.5">
-                        <div className="flex items-baseline justify-between gap-3">
-                          <span className="truncate font-medium text-slate-700">{task.title}</span>
-                          <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
-                            {task.kind === 'maintenance' ? 'Údržba' : 'Kontrola'}
-                            {primaryInterval ? ` · ${primaryInterval}` : ''}
-                            {task.afterEachUsage && (
-                              <>
-                                {' '}
-                                ·{' '}
-                                <span className="font-sans font-semibold text-amber-700">
-                                  Po použití
-                                </span>
-                              </>
-                            )}
-                          </span>
-                        </div>
-                        {task.performedByRole && (
-                          <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                            <UserCheck className="h-3 w-3 shrink-0" />
-                            <span>Provádí: {task.performedByRole}</span>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+
+                {customChecks === null ? (
+                  <button
+                    type="button"
+                    onClick={handleEnableCustomChecks}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    <span>Přizpůsobit kontroly pro tento kus</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddCustomTask}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Přidat úkon</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetCustomChecks}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Použít globální</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
+
+              {customChecks === null ? (
+                globalTasks.length > 0 ? (
+                  <ul className="mt-2.5 space-y-1.5 text-xs text-slate-600">
+                    {globalTasks.map((task) => {
+                      const primaryInterval = formatTaskPrimaryInterval(task);
+                      return (
+                        <li key={task.id} className="space-y-0.5">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="truncate font-medium text-slate-700">
+                              {task.title}
+                            </span>
+                            <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                              {task.kind === 'maintenance' ? 'Údržba' : 'Kontrola'}
+                              {primaryInterval ? ` · ${primaryInterval}` : ''}
+                              {task.afterEachUsage && (
+                                <>
+                                  {' '}
+                                  ·{' '}
+                                  <span className="font-sans font-semibold text-amber-700">
+                                    Po použití
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          {task.performedByRole && (
+                            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+                              <UserCheck className="h-3 w-3 shrink-0" />
+                              <span>Provádí: {task.performedByRole}</span>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-400">
+                    Tento model nemá v globálním katalogu zadané žádné kontrolní body. Kliknutím na „Přizpůsobit kontroly“ můžete zadat vlastní úkony stanice.
+                  </p>
+                )
+              ) : (
+                <div className="mt-3 space-y-2.5">
+                  <p className="text-xs text-slate-500">
+                    Tyto úkony platí pouze pro tento konkrétní kus ve Vaší stanici a neovlivní globální katalog.
+                  </p>
+                  {customChecks.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                      Žádné vlastní úkony. Přidejte úkon nebo se vraťte ke globálním kontrolám.
+                    </div>
+                  ) : (
+                    customChecks.map((task, idx) => (
+                      <div
+                        key={task.id}
+                        className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                          <input
+                            type="text"
+                            value={task.title}
+                            onChange={(e) =>
+                              handleUpdateCustomTask(task.id, { title: e.target.value })
+                            }
+                            placeholder={`Úkon #${idx + 1} (např. Kontrola baterie)`}
+                            required
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 sm:col-span-6 focus:border-red-600 focus:outline-none"
+                          />
+                          <select
+                            value={task.kind}
+                            onChange={(e) =>
+                              handleUpdateCustomTask(task.id, {
+                                kind: e.target.value as 'check' | 'maintenance',
+                              })
+                            }
+                            className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 sm:col-span-3 focus:border-red-600 focus:outline-none"
+                          >
+                            <option value="check">Kontrola</option>
+                            <option value="maintenance">Údržba</option>
+                          </select>
+                          <div className="flex items-center gap-1.5 sm:col-span-3">
+                            <input
+                              type="number"
+                              min={0}
+                              max={3650}
+                              title="Perioda (dny), 0 = před/po použití"
+                              value={task.intervalDays}
+                              onChange={(e) => {
+                                const parsed =
+                                  e.target.value === '' ? 0 : Number.parseInt(e.target.value, 10);
+                                handleUpdateCustomTask(task.id, {
+                                  intervalDays: Number.isFinite(parsed) ? Math.max(0, parsed) : 0,
+                                });
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-red-600 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCustomTask(task.id)}
+                              aria-label="Odebrat vlastní úkon"
+                              className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-center">
+                          <input
+                            type="text"
+                            list="custom-performer-roles"
+                            value={task.performedByRole || ''}
+                            onChange={(e) =>
+                              handleUpdateCustomTask(task.id, { performedByRole: e.target.value })
+                            }
+                            placeholder="Kdo provádí (volitelné)"
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 sm:col-span-5 focus:border-red-600 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={task.instructions || ''}
+                            onChange={(e) =>
+                              handleUpdateCustomTask(task.id, { instructions: e.target.value })
+                            }
+                            placeholder="Poznámka / postup (volitelné)"
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 placeholder:text-slate-400 sm:col-span-5 focus:border-red-600 focus:outline-none"
+                          />
+                          <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 sm:col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(task.afterEachUsage)}
+                              onChange={(e) =>
+                                handleUpdateCustomTask(task.id, {
+                                  afterEachUsage: e.target.checked,
+                                })
+                              }
+                              className="h-3.5 w-3.5 rounded border-slate-300 accent-red-600"
+                            />
+                            <span className="whitespace-nowrap">Po použití</span>
+                          </label>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                  <datalist id="custom-performer-roles">
+                    {COMMON_PERFORMER_ROLES.map((role) => (
+                      <option key={role} value={role} />
+                    ))}
+                  </datalist>
+                </div>
+              )}
+            </div>
           </div>
 
           <hr className="border-slate-100" />
@@ -493,15 +807,34 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
           {/* Section 2: Station Instance Details */}
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <div>
-              <label htmlFor="eq-id" className="block text-sm font-medium text-slate-700">
-                ID kusu / QR kód (6 znaků)
-              </label>
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor="eq-id" className="block text-sm font-medium text-slate-700">
+                  ID kusu / QR kód (6 znaků)
+                </label>
+                {initialData && !isKeepingExistingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setId(initialData.id);
+                      setIdWasEditedManually(true);
+                      setError(null);
+                    }}
+                    className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-900"
+                  >
+                    Vrátit původní ({initialData.id})
+                  </button>
+                )}
+              </div>
               <div className="mt-1.5 flex gap-2">
                 <input
                   id="eq-id"
                   type="text"
                   value={id}
-                  onChange={(e) => setId(sanitizeEquipmentId(e.target.value))}
+                  onChange={(e) => {
+                    setId(sanitizeEquipmentId(e.target.value));
+                    setIdWasEditedManually(true);
+                    setError(null);
+                  }}
                   maxLength={6}
                   required
                   className="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm font-semibold tracking-widest text-slate-900 uppercase focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
@@ -509,12 +842,59 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                 <button
                   type="button"
                   onClick={handleGenerateId}
-                  title="Vygenerovat náhodné ID"
-                  aria-label="Vygenerovat náhodné ID"
+                  title={
+                    selectedLocationPrefix
+                      ? `Vygenerovat nový kód s prefixem ${selectedLocationPrefix}`
+                      : 'Vygenerovat nový kód'
+                  }
+                  aria-label="Vygenerovat nový kód"
                   className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
                 >
                   <RefreshCw className="h-4 w-4" />
                 </button>
+              </div>
+
+              <div className="mt-1.5 text-xs">
+                {isKeepingExistingId ? (
+                  <p className="text-slate-500">
+                    {idDiagnostics.validStructured
+                      ? `Prefix ${id.slice(0, 2)} · kontrolní znak v pořádku.`
+                      : 'Původní kód položky zůstává zachován.'}
+                  </p>
+                ) : idDiagnostics.excludedChars.length > 0 ? (
+                  <p className="text-red-600">
+                    Zakázané matoucí znaky: {idDiagnostics.excludedChars.join(', ')} (nepoužíváme 0, O, 1, I, L, U, 5, S, 8, B).
+                  </p>
+                ) : idDiagnostics.checkCharMismatch && idDiagnostics.expectedCheckChar ? (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-amber-700">
+                    <span>
+                      Poslední znak neodpovídá kontrolnímu znaku (očekáváno{' '}
+                      <span className="font-mono font-semibold">
+                        {idDiagnostics.expectedCheckChar}
+                      </span>
+                      ).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setId(`${id.slice(0, 5)}${idDiagnostics.expectedCheckChar}`)
+                      }
+                      className="font-semibold text-red-700 underline hover:text-red-800"
+                    >
+                      Opravit znak
+                    </button>
+                  </div>
+                ) : idDiagnostics.validStructured ? (
+                  <p className="text-emerald-700">
+                    {selectedLocationPrefix && id.startsWith(selectedLocationPrefix)
+                      ? `Prefix ${selectedLocationPrefix} (${selectedLocationObj?.name}) · kontrolní znak OK`
+                      : `Kód v pořádku · prefix ${id.slice(0, 2)} · kontrolní znak OK`}
+                  </p>
+                ) : (
+                  <p className="text-slate-400">
+                    Formát: 2 znaky místa + 3 náhodné + 1 kontrolní (bez 0, O, 1, I, L, U, 5, S, 8, B).
+                  </p>
+                )}
               </div>
             </div>
 
@@ -537,7 +917,10 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             </div>
 
             <div>
-              <label htmlFor="eq-inventory-number" className="block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="eq-inventory-number"
+                className="block text-sm font-medium text-slate-700"
+              >
                 Evidenční číslo (ev.č.)
                 <span className="ml-1.5 text-xs font-normal text-slate-400">volitelné</span>
               </label>
@@ -553,7 +936,10 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             </div>
 
             <div>
-              <label htmlFor="eq-serial-number" className="block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="eq-serial-number"
+                className="block text-sm font-medium text-slate-700"
+              >
                 Výrobní číslo
                 <span className="ml-1.5 text-xs font-normal text-slate-400">volitelné</span>
               </label>
@@ -574,7 +960,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
               <label htmlFor="eq-location" className="block text-sm font-medium text-slate-700">
                 Umístění na stanici / ve vozidle
               </label>
-              {isAdmin && onManageLocations && (
+              {canManageLocations && onManageLocations && (
                 <button
                   type="button"
                   onClick={onManageLocations}
@@ -588,7 +974,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             <select
               id="eq-location"
               value={locationId}
-              onChange={(e) => setLocationId(e.target.value)}
+              onChange={(e) => handleLocationChange(e.target.value)}
               required
               className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
             >
@@ -599,6 +985,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
               )}
               {stationLocations.map((loc) => (
                 <option key={loc.id} value={loc.id}>
+                  {loc.codePrefix ? `[${loc.codePrefix}] ` : ''}
                   {loc.name}
                 </option>
               ))}
@@ -606,6 +993,32 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                 <option value="__LEGACY__">{legacyLocationName} (původní)</option>
               )}
             </select>
+
+            {showMovePlaceCodePrompt && selectedLocationObj && selectedLocationPrefix && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+                <p className="min-w-0 flex-1 leading-relaxed">
+                  Přesouváte položku do{' '}
+                  <span className="font-semibold">{selectedLocationObj.name}</span> (prefix{' '}
+                  <span className="font-mono font-semibold">{selectedLocationPrefix}</span>).
+                  Původní kód <span className="font-mono font-semibold">{id}</span> zůstává
+                  zachován, nebo můžete volitelně vygenerovat nový kód pro nové umístění (historie
+                  kontrol zůstane zachována).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextCode = generateEquipmentId(existingIds, selectedLocationPrefix);
+                    setId(nextCode);
+                    setIdWasEditedManually(true);
+                    setError(null);
+                  }}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Vygenerovat kód ({selectedLocationPrefix}…)</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div>

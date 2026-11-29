@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Building2, MapPin, Plus, Trash2, User as UserIcon, X } from 'lucide-react';
 import { StationLocation, StationSettings, User } from '../types';
+import {
+  findExcludedCodeChars,
+  isValidPlacePrefix,
+  sanitizePlacePrefix,
+  suggestPlacePrefix,
+} from '../utils';
 
 interface SettingsModalProps {
   open: boolean;
@@ -35,6 +41,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     stationSettings.locations?.map((loc) => ({ ...loc })) ?? []
   );
   const [newLocationInput, setNewLocationInput] = useState('');
+  const [prefixHint, setPrefixHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -46,8 +53,19 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     setStationCode(stationSettings.stationCode);
     setStationAddress(stationSettings.stationAddress);
     setWarningDaysInput(String(stationSettings.warningDaysBeforeDue));
-    setLocations(stationSettings.locations?.map((loc) => ({ ...loc })) ?? []);
+    const used = new Set<string>();
+    const hydrated = (stationSettings.locations ?? []).map((loc) => {
+      const existingPrefix = (loc.codePrefix || '').trim().toUpperCase();
+      const resolvedPrefix =
+        isValidPlacePrefix(existingPrefix) && !used.has(existingPrefix)
+          ? existingPrefix
+          : suggestPlacePrefix(loc.name, used);
+      used.add(resolvedPrefix);
+      return { ...loc, codePrefix: resolvedPrefix };
+    });
+    setLocations(hydrated);
     setNewLocationInput('');
+    setPrefixHint(null);
     setError(null);
   }, [open, user, stationSettings]);
 
@@ -70,20 +88,41 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     setError(null);
-    setLocations((prev) => [
-      ...prev,
-      {
-        id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: trimmed,
-        sortOrder: prev.length,
-      },
-    ]);
+    setPrefixHint(null);
+    setLocations((prev) => {
+      const used = prev.map((l) => l.codePrefix || '').filter(Boolean);
+      const suggested = suggestPlacePrefix(trimmed, used);
+      return [
+        ...prev,
+        {
+          id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: trimmed,
+          codePrefix: suggested,
+          sortOrder: prev.length,
+        },
+      ];
+    });
     setNewLocationInput('');
   };
 
   const handleUpdateLocation = (id: string, value: string) => {
     setLocations((prev) =>
       prev.map((loc) => (loc.id === id ? { ...loc, name: value } : loc))
+    );
+  };
+
+  const handleUpdateLocationPrefix = (id: string, rawValue: string) => {
+    const excluded = findExcludedCodeChars(rawValue);
+    if (excluded.length > 0) {
+      setPrefixHint(
+        `Znak ${excluded.join(', ')} není povolen (kvůli záměně vynecháváme 0, O, 1, I, L, U, 5, S, 8, B).`
+      );
+    } else {
+      setPrefixHint(null);
+    }
+    const sanitized = sanitizePlacePrefix(rawValue);
+    setLocations((prev) =>
+      prev.map((loc) => (loc.id === id ? { ...loc, codePrefix: sanitized } : loc))
     );
   };
 
@@ -103,18 +142,21 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     const parsedDays = Number.parseInt(warningDaysInput, 10);
 
     // Include any pending typed location if user clicked Save without pressing Add
+    const usedBeforeMerge = locations.map((l) => l.codePrefix || '').filter(Boolean);
     const mergedLocations: StationLocation[] = newLocationInput.trim()
       ? [
           ...locations,
           {
             id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             name: newLocationInput.trim(),
+            codePrefix: suggestPlacePrefix(newLocationInput.trim(), usedBeforeMerge),
             sortOrder: locations.length,
           },
         ]
       : locations;
 
     const seenLocs = new Set<string>();
+    const seenPrefixes = new Set<string>();
     const cleanedLocations: StationLocation[] = [];
     for (const loc of mergedLocations) {
       const trimmed = loc.name.trim();
@@ -125,9 +167,26 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         return;
       }
       seenLocs.add(key);
+
+      const prefix = (loc.codePrefix || '').trim().toUpperCase();
+      if (!isValidPlacePrefix(prefix)) {
+        setError(
+          `Umístění „${trimmed}“ musí mít 2znakový prefix z povolených znaků (bez 0, O, 1, I, L, U, 5, S, 8, B).`
+        );
+        return;
+      }
+      if (seenPrefixes.has(prefix)) {
+        setError(
+          `Prefix „${prefix}“ je použit u více umístění. Každé umístění musí mít unikátní 2znakový prefix.`
+        );
+        return;
+      }
+      seenPrefixes.add(prefix);
+
       cleanedLocations.push({
         id: loc.id.startsWith('new-') ? '' : loc.id,
         name: trimmed,
+        codePrefix: prefix,
         sortOrder: cleanedLocations.length,
       });
     }
@@ -163,6 +222,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
           stationCode: stationCode.trim(),
           stationAddress: stationAddress.trim(),
           warningDaysBeforeDue: parsedDays,
+          onboardingCompleted: true,
           locations: cleanedLocations,
         },
       });
@@ -361,15 +421,42 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Přejmenování umístění automaticky aktualizuje název u všech přiřazených položek vybavení při zachování stejného ID místa.
+                Každé umístění má vlastní 2znakový prefix pro generování 6znakových kódů vybavení (bez matoucích znaků 0, O, 1, I, L, U, 5, S, 8, B). Stávající kódy položek zůstávají beze změny.
               </p>
+
+              {prefixHint && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  {prefixHint}
+                </p>
+              )}
 
               <div className="space-y-2">
                 {locations.map((loc, index) => {
                   const assignedCount = locationUsageCounts[loc.id] ?? 0;
                   const cannotDelete = locations.length <= 1 || assignedCount > 0;
+                  const prefixValue = (loc.codePrefix || '').toUpperCase();
+                  const isPrefixInvalid = !isValidPlacePrefix(prefixValue);
+                  const isPrefixDuplicate =
+                    prefixValue.length === 2 &&
+                    locations.filter(
+                      (other) => (other.codePrefix || '').trim().toUpperCase() === prefixValue
+                    ).length > 1;
                   return (
                     <div key={loc.id} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={prefixValue}
+                        onChange={(e) => handleUpdateLocationPrefix(loc.id, e.target.value)}
+                        maxLength={2}
+                        placeholder="CA"
+                        title="2znakový prefix pro kódy vybavení v tomto umístění"
+                        aria-label={`Prefix kódu pro umístění ${index + 1}`}
+                        className={`w-16 shrink-0 rounded-xl border px-2 py-2 text-center font-mono text-sm font-semibold tracking-widest uppercase focus:ring-2 focus:outline-none ${
+                          isPrefixInvalid || isPrefixDuplicate
+                            ? 'border-red-400 bg-red-50/50 text-red-700 focus:border-red-600 focus:ring-red-600/15'
+                            : 'border-slate-300 bg-slate-50 text-slate-900 focus:border-red-600 focus:bg-white focus:ring-red-600/15'
+                        }`}
+                      />
                       <input
                         type="text"
                         value={loc.name}
