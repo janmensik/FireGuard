@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { addDays, parseISO } from 'date-fns';
 import {
   AlertCircle,
@@ -71,18 +71,20 @@ import SettingsMenu from './components/SettingsMenu';
 import StationOnboarding from './components/StationOnboarding';
 import UnassignedStationView from './components/UnassignedStationView';
 
-const Scanner = lazy(() => import('./components/Scanner'));
-const MaintenanceHistory = lazy(() => import('./components/MaintenanceHistory'));
-const GlobalCatalog = lazy(() => import('./components/GlobalCatalog'));
-const SettingsModal = lazy(() => import('./components/SettingsModal'));
-const ChangePasswordModal = lazy(() => import('./components/ChangePasswordModal'));
-const BulkCheckModal = lazy(() => import('./components/BulkCheckModal'));
-const StationTeamView = lazy(() => import('./components/StationTeamView'));
-const AdminUsersView = lazy(() => import('./components/AdminUsersView'));
-const QRCodeModal = lazy(() =>
+import { lazyWithRetry } from './lib/lazyWithRetry';
+
+const Scanner = lazyWithRetry(() => import('./components/Scanner'));
+const MaintenanceHistory = lazyWithRetry(() => import('./components/MaintenanceHistory'));
+const GlobalCatalog = lazyWithRetry(() => import('./components/GlobalCatalog'));
+const SettingsModal = lazyWithRetry(() => import('./components/SettingsModal'));
+const ChangePasswordModal = lazyWithRetry(() => import('./components/ChangePasswordModal'));
+const BulkCheckModal = lazyWithRetry(() => import('./components/BulkCheckModal'));
+const StationTeamView = lazyWithRetry(() => import('./components/StationTeamView'));
+const AdminUsersView = lazyWithRetry(() => import('./components/AdminUsersView'));
+const QRCodeModal = lazyWithRetry(() =>
   import('./components/QRCodeModal').then((m) => ({ default: m.QRCodeModal }))
 );
-const QRLabelsSheet = lazy(() =>
+const QRLabelsSheet = lazyWithRetry(() =>
   import('./components/QRCodeModal').then((m) => ({ default: m.QRLabelsSheet }))
 );
 

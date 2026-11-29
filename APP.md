@@ -429,5 +429,6 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 - `src/data/performerRoles.ts` — Lightweight client-side performer role autocomplete list (keeping the 42 KB `src/data/jsdhoDefaults.ts` seed rules server-only).
 - `src/services/googleAuth.ts` — Firebase Google OAuth popup + in-memory password session token store.
 - `src/services/api.ts` — Typed frontend HTTP client.
-- `src/App.tsx` & `src/components/*` — React views and lazy-loaded modals (`LoginForm`, `ChangePasswordModal`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `MaintenanceHistory`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
+- `src/lib/lazyWithRetry.ts` — Automatic retry and stale-chunk reload wrapper around `React.lazy()` dynamic imports (paired with Vite `optimizeDeps.include` pre-bundling).
+- `src/App.tsx` & `src/components/*` — React views, top-level `ErrorBoundary`, and lazy-loaded modals (`LoginForm`, `ChangePasswordModal`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `MaintenanceHistory`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
 - `src/__tests__/*` — Vitest unit tests (`codeEngine.test.ts`, `authAndStatus.test.ts`, `schemas.test.ts`).

@@ -11,6 +11,16 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    optimizeDeps: {
+      include: [
+        'qrcode.react',
+        'html5-qrcode',
+        'firebase/app',
+        'firebase/auth',
+        'lucide-react',
+        'date-fns',
+      ],
+    },
     build: {
       rollupOptions: {
         output: {
