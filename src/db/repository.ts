@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { addDays, parseISO } from 'date-fns';
 import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './index.ts';
@@ -18,11 +19,13 @@ import {
   createInitialModels,
 } from '../mockData.ts';
 import {
+  DUMMY_PASSWORD_HASH,
   generateInviteToken,
   generateLocalUid,
   generateStationId,
   hashPassword,
   isValidEmail,
+  needsPasswordRehash,
   verifyPassword,
 } from '../lib/authCrypto.ts';
 import type {
@@ -50,9 +53,13 @@ import {
 } from '../utils.ts';
 
 export const DEFAULT_STATION_ID = 'station-01';
-const INITIAL_ADMIN_EMAIL = 'jan.mensik@gmail.com';
 const VALID_ROLES: UserRole[] = ['admin', 'manager', 'specialist', 'user'];
 const VALID_STATION_ROLES: StationAssignableRole[] = ['manager', 'specialist', 'user'];
+
+function getBootstrapAdminEmail(): string | null {
+  const configured = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+  return configured && isValidEmail(configured) ? configured : null;
+}
 
 export const DEFAULT_STATION_LOCATIONS: StationLocation[] = [
   { id: 'loc-cas-30r', name: 'CAS 30R', codePrefix: 'CA', sortOrder: 0 },
@@ -70,6 +77,7 @@ export interface DbUserWithStation {
   name: string;
   role: UserRole;
   authProvider: 'google' | 'password' | 'both';
+  tokenVersion: number;
   stationId: string | null;
   stationName: string | null;
   stationCode: string;
@@ -203,9 +211,6 @@ function sanitizeCustomChecks(input: unknown): PeriodicalCheckTask[] | null {
 function formatDisplayName(email: string, displayName?: string): string {
   if (displayName && displayName.trim()) {
     return displayName.trim().slice(0, 120);
-  }
-  if (email.toLowerCase() === INITIAL_ADMIN_EMAIL) {
-    return 'Jan Menšík';
   }
   const localPart = email.split('@')[0] || 'Uživatel';
   return localPart
@@ -584,6 +589,7 @@ async function hydrateUserWithStation(
     userRow.authProvider === 'password' || userRow.authProvider === 'both'
       ? userRow.authProvider
       : 'google';
+  const tokenVersion = userRow.tokenVersion ?? 1;
 
   if (!userRow.stationId) {
     return {
@@ -593,6 +599,7 @@ async function hydrateUserWithStation(
       name: userRow.name,
       role,
       authProvider,
+      tokenVersion,
       stationId: null,
       stationName: null,
       stationCode: '',
@@ -618,6 +625,7 @@ async function hydrateUserWithStation(
       name: userRow.name,
       role,
       authProvider,
+      tokenVersion,
       stationId: null,
       stationName: null,
       stationCode: '',
@@ -641,6 +649,7 @@ async function hydrateUserWithStation(
     name: userRow.name,
     role,
     authProvider,
+    tokenVersion,
     stationId: stationRow.id,
     stationName: stationRow.name,
     stationCode: stationRow.code,
@@ -724,8 +733,8 @@ export async function registerPasswordUser(params: {
     if (!isValidEmail(cleanEmail)) {
       throw new DomainError('Zadejte platnou e-mailovou adresu.', 400);
     }
-    if (typeof params.password !== 'string' || params.password.length < 8) {
-      throw new DomainError('Heslo musí mít alespoň 8 znaků.', 400);
+    if (typeof params.password !== 'string' || params.password.length < 10) {
+      throw new DomainError('Heslo musí mít alespoň 10 znaků.', 400);
     }
     if (params.password.length > 128) {
       throw new DomainError('Heslo je příliš dlouhé.', 400);
@@ -741,7 +750,7 @@ export async function registerPasswordUser(params: {
       throw new DomainError('Účet s tímto e-mailem již existuje. Přihlaste se prosím.', 409);
     }
 
-    const passwordHash = hashPassword(params.password);
+    const passwordHash = await hashPassword(params.password);
     const uid = generateLocalUid();
 
     const createdUserRow = await db.transaction(async (tx) => {
@@ -785,6 +794,7 @@ export async function registerPasswordUser(params: {
           authProvider: 'password',
           role: assignedRole,
           stationId: targetStationId,
+          tokenVersion: 1,
           createdAt: now,
           updatedAt: now,
         })
@@ -818,17 +828,89 @@ export async function authenticatePasswordUser(params: {
       .limit(1);
 
     const userRow = rows[0];
-    if (!userRow || !userRow.passwordHash || !verifyPassword(params.password, userRow.passwordHash)) {
+    if (!userRow || !userRow.passwordHash) {
+      // Constant-time dummy scrypt to prevent timing-based user enumeration
+      await verifyPassword(params.password, DUMMY_PASSWORD_HASH);
       throw new DomainError(
         'Neplatný e-mail nebo heslo. Pokud byl účet vytvořen přes Google, přihlaste se pomocí Google.',
         401
       );
     }
 
+    const passwordValid = await verifyPassword(params.password, userRow.passwordHash);
+    if (!passwordValid) {
+      throw new DomainError(
+        'Neplatný e-mail nebo heslo. Pokud byl účet vytvořen přes Google, přihlaste se pomocí Google.',
+        401
+      );
+    }
+
+    // Transparently upgrade legacy scrypt hashes to N=32768 on successful sign-in
+    if (needsPasswordRehash(userRow.passwordHash)) {
+      try {
+        const upgradedHash = await hashPassword(params.password);
+        await db
+          .update(users)
+          .set({ passwordHash: upgradedHash, updatedAt: new Date() })
+          .where(eq(users.id, userRow.id));
+      } catch (rehashErr) {
+        console.warn('Password rehash skipped:', rehashErr);
+      }
+    }
+
     return await hydrateUserWithStation(userRow);
   } catch (error) {
     if (error instanceof DomainError) throw error;
     console.error('Database query failed (authenticatePasswordUser):', error);
+    throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+
+export async function changeUserPassword(params: {
+  uid: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<DbUserWithStation> {
+  try {
+    if (typeof params.newPassword !== 'string' || params.newPassword.length < 10) {
+      throw new DomainError('Nové heslo musí mít alespoň 10 znaků.', 400);
+    }
+    if (params.newPassword.length > 128) {
+      throw new DomainError('Nové heslo je příliš dlouhé.', 400);
+    }
+
+    const rows = await db.select().from(users).where(eq(users.uid, params.uid)).limit(1);
+    const userRow = rows[0];
+    if (!userRow) {
+      throw new DomainError('Uživatel nebyl nalezen.', 404);
+    }
+    if (!userRow.passwordHash) {
+      throw new DomainError(
+        'Tento účet používá přihlášení přes Google a nemá nastavené místní heslo.',
+        400
+      );
+    }
+
+    const matches = await verifyPassword(params.currentPassword, userRow.passwordHash);
+    if (!matches) {
+      throw new DomainError('Současné heslo není správné.', 401);
+    }
+
+    const nextHash = await hashPassword(params.newPassword);
+    const updated = await db
+      .update(users)
+      .set({
+        passwordHash: nextHash,
+        tokenVersion: sql`${users.tokenVersion} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userRow.id))
+      .returning();
+
+    return await hydrateUserWithStation(updated[0]);
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    console.error('Database query failed (changeUserPassword):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }
@@ -844,6 +926,10 @@ export async function getOrCreateGoogleUser(params: {
     const cleanEmail = params.email.trim();
     const normalizedEmail = cleanEmail.toLowerCase();
 
+    if (!params.emailVerified || !isValidEmail(cleanEmail)) {
+      throw new DomainError('Účet Google musí mít ověřenou e-mailovou adresu.', 400);
+    }
+
     // 1. Lookup by Firebase UID
     const existingByUid = await db
       .select()
@@ -853,8 +939,9 @@ export async function getOrCreateGoogleUser(params: {
 
     let userRow = existingByUid[0];
 
-    // 2. If not found by UID and email is verified by Google, link to existing account with same email
-    if (!userRow && params.emailVerified && isValidEmail(cleanEmail)) {
+    // 2. If not found by UID, link verified Google email to existing account and
+    //    invalidate any unverified pre-registered password credentials to prevent pre-hijacking.
+    if (!userRow) {
       const existingByEmail = await db
         .select()
         .from(users)
@@ -863,10 +950,15 @@ export async function getOrCreateGoogleUser(params: {
 
       if (existingByEmail[0]) {
         userRow = existingByEmail[0];
-        if (userRow.authProvider === 'password') {
+        if (userRow.authProvider === 'password' || userRow.passwordHash !== null) {
           const updated = await db
             .update(users)
-            .set({ authProvider: 'both', updatedAt: new Date() })
+            .set({
+              authProvider: 'google',
+              passwordHash: null,
+              tokenVersion: sql`${users.tokenVersion} + 1`,
+              updatedAt: new Date(),
+            })
             .where(eq(users.id, userRow.id))
             .returning();
           userRow = updated[0];
@@ -881,7 +973,10 @@ export async function getOrCreateGoogleUser(params: {
       userRow = await db.transaction(async (tx) => {
         const now = new Date();
         const [{ value: totalUsers }] = await tx.select({ value: count() }).from(users);
-        const isInitialAdmin = totalUsers === 0 || normalizedEmail === INITIAL_ADMIN_EMAIL;
+        const bootstrapAdminEmail = getBootstrapAdminEmail();
+        const isInitialAdmin = bootstrapAdminEmail
+          ? normalizedEmail === bootstrapAdminEmail
+          : totalUsers === 0;
 
         let targetStationId: string;
         let assignedRole: UserRole;
@@ -929,6 +1024,7 @@ export async function getOrCreateGoogleUser(params: {
             authProvider: 'google',
             role: assignedRole,
             stationId: targetStationId,
+            tokenVersion: 1,
             createdAt: now,
             updatedAt: now,
           })
@@ -1550,7 +1646,11 @@ export async function updateStationMemberRole(
 
       const res = await tx
         .update(users)
-        .set({ role: nextRole, updatedAt: new Date() })
+        .set({
+          role: nextRole,
+          tokenVersion: sql`${users.tokenVersion} + 1`,
+          updatedAt: new Date(),
+        })
         .where(and(eq(users.uid, targetUid), eq(users.stationId, stationId)))
         .returning();
 
@@ -1617,7 +1717,12 @@ export async function disconnectStationMember(
       const nextRole: UserRole = target.role === 'admin' ? 'admin' : 'user';
       await tx
         .update(users)
-        .set({ stationId: null, role: nextRole, updatedAt: new Date() })
+        .set({
+          stationId: null,
+          role: nextRole,
+          tokenVersion: sql`${users.tokenVersion} + 1`,
+          updatedAt: new Date(),
+        })
         .where(and(eq(users.uid, targetUid), eq(users.stationId, stationId)));
     });
   } catch (error) {
@@ -1760,12 +1865,14 @@ export async function adminUpdateUser(
         }
       }
 
+      const authChanged = nextRole !== target.role || nextStationId !== target.stationId;
       const res = await tx
         .update(users)
         .set({
           name: nextName,
           role: nextRole,
           stationId: nextStationId,
+          ...(authChanged ? { tokenVersion: sql`${users.tokenVersion} + 1` } : {}),
           updatedAt: new Date(),
         })
         .where(eq(users.uid, targetUid))
@@ -2142,7 +2249,7 @@ export async function upsertStationEquipment(
       .limit(1);
 
     if (existing[0] && existing[0].stationId !== stationId) {
-      throw new DomainError('Toto ID vybavení již používá jiná stanice.', 409);
+      throw new DomainError('Toto ID nelze použít — vygenerujte prosím jiné.', 409);
     }
 
     // Enforce structured 6-char code rules for newly created equipment (preserve legacy codes on edit)
@@ -2281,7 +2388,7 @@ export async function renameStationEquipment(
           .where(eq(equipment.id, cleanNewId))
           .limit(1);
         if (collision[0]) {
-          throw new DomainError('Nové ID vybavení již existuje.', 409);
+          throw new DomainError('Toto ID nelze použít — vygenerujte prosím jiné.', 409);
         }
       }
 
@@ -2342,7 +2449,8 @@ export async function deleteStationEquipment(stationId: string, id: string): Pro
 
 export async function getStationLogs(
   stationId: string,
-  equipmentId?: string
+  equipmentId?: string,
+  limit?: number
 ): Promise<MaintenanceLog[]> {
   try {
     const whereClause = equipmentId
@@ -2352,11 +2460,18 @@ export async function getStationLogs(
         )
       : eq(maintenanceLogs.stationId, stationId);
 
-    const rows = await db
+    const baseQuery = db
       .select()
       .from(maintenanceLogs)
       .where(whereClause)
       .orderBy(desc(maintenanceLogs.checkDate));
+
+    const effectiveLimit =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.min(2000, Math.round(limit))
+        : undefined;
+
+    const rows = effectiveLimit ? await baseQuery.limit(effectiveLimit) : await baseQuery;
 
     return rows.map(mapLogRow);
   } catch (error) {
@@ -2368,7 +2483,7 @@ export async function getStationLogs(
 export async function createMaintenanceLog(
   stationId: string,
   performedByUid: string,
-  log: MaintenanceLog
+  log: Omit<MaintenanceLog, 'id'> & { id?: string }
 ): Promise<MaintenanceLog> {
   try {
     const cleanEquipmentId = log.equipmentId.trim().toUpperCase();
@@ -2385,7 +2500,7 @@ export async function createMaintenanceLog(
     const inserted = await db
       .insert(maintenanceLogs)
       .values({
-        id: log.id || `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `log-${crypto.randomUUID()}`,
         stationId,
         equipmentId: cleanEquipmentId,
         performedByUid,
@@ -2473,7 +2588,7 @@ export async function recordIndividualEquipmentCheck(
       const insertedLogRows = await tx
         .insert(maintenanceLogs)
         .values({
-          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `log-${crypto.randomUUID()}`,
           stationId,
           equipmentId: item.id,
           performedByUid,
@@ -2568,7 +2683,7 @@ export async function performStationBulkCheck(
           .where(and(eq(equipment.id, item.id), eq(equipment.stationId, stationId)));
 
         await tx.insert(maintenanceLogs).values({
-          id: `log-${Date.now()}-${item.id}-${Math.random().toString(36).slice(2, 5)}`,
+          id: `log-${crypto.randomUUID()}`,
           stationId,
           equipmentId: item.id,
           performedByUid,

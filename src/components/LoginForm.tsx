@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Flame, MailCheck, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Flame, MailCheck, ShieldCheck } from 'lucide-react';
 import { InvitePreview } from '../types';
 import { getRoleLabel } from '../utils';
 
@@ -34,6 +34,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
   const [email, setEmail] = useState(invitePreview?.valid && invitePreview.email ? invitePreview.email : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,8 +63,8 @@ const LoginForm: React.FC<LoginFormProps> = ({
         setLocalError('Vyplňte jméno a příjmení.');
         return;
       }
-      if (password.length < 8) {
-        setLocalError('Heslo musí mít alespoň 8 znaků.');
+      if (password.length < 10) {
+        setLocalError('Heslo musí mít alespoň 10 znaků.');
         return;
       }
       if (password !== confirmPassword) {
@@ -274,17 +275,32 @@ const LoginForm: React.FC<LoginFormProps> = ({
                 <label htmlFor="auth-password" className="block text-sm font-medium text-slate-700">
                   Heslo
                 </label>
-                <input
-                  id="auth-password"
-                  type="password"
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'register' ? 'Minimálně 8 znaků' : 'Zadejte heslo'}
-                  minLength={mode === 'register' ? 8 : undefined}
-                  required
-                  className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-                />
+                <div className="relative mt-1">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={mode === 'register' ? 'Minimálně 10 znaků' : 'Zadejte heslo'}
+                    minLength={mode === 'register' ? 10 : undefined}
+                    required
+                    className="block w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-10 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Skrýt heslo' : 'Zobrazit heslo'}
+                    className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-slate-400 hover:text-slate-700"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                {mode === 'register' && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Heslo musí mít alespoň 10 znaků (doporučujeme kombinaci slov nebo písmen a číslic).
+                  </p>
+                )}
               </div>
 
               {mode === 'register' && (
@@ -297,12 +313,12 @@ const LoginForm: React.FC<LoginFormProps> = ({
                   </label>
                   <input
                     id="auth-password-confirm"
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Zopakujte heslo"
-                    minLength={8}
+                    minLength={10}
                     required
                     className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
                   />

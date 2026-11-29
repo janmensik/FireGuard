@@ -1,7 +1,11 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import compression from 'compression';
+import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { pool } from './src/db/index.ts';
 import {
   requireAdmin,
   requireAuth,
@@ -10,7 +14,7 @@ import {
   requireStation,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { signSessionToken } from './src/lib/authCrypto.ts';
+import { signSessionToken, warnIfInsecureSessionConfig } from './src/lib/authCrypto.ts';
 import { buildInvitationMailtoUrl, sendStationInvitationEmail } from './src/services/mailer.ts';
 import {
   DomainError,
@@ -20,6 +24,7 @@ import {
   adminListAllUsers,
   adminUpdateUser,
   authenticatePasswordUser,
+  changeUserPassword,
   createMaintenanceLog,
   createModelFromCategoryDefaults,
   createStationForUnassignedUser,
@@ -50,30 +55,45 @@ import {
   upsertModel,
   upsertStationEquipment,
 } from './src/db/repository.ts';
+import {
+  acceptInvitationBodySchema,
+  adminUpdateUserBodySchema,
+  bulkCheckBodySchema,
+  categoryBodySchema,
+  changePasswordBodySchema,
+  createModelFromCategoryBodySchema,
+  equipmentBodySchema,
+  importCatalogCsvBodySchema,
+  individualCheckBodySchema,
+  inviteMemberBodySchema,
+  loginBodySchema,
+  maintenanceLogBodySchema,
+  registerBodySchema,
+  settingsBodySchema,
+  updateMemberRoleBodySchema,
+  upsertModelBodySchema,
+  validateBody,
+} from './src/server/schemas.ts';
 import type {
-  CheckOutcome,
   Equipment,
   EquipmentCategory,
   GlobalEquipmentModel,
-  MaintenanceLog,
   StationAssignableRole,
   StationSettings,
-  UserRole,
 } from './src/types.ts';
 import { isValidEquipmentId } from './src/utils.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const VALID_CHECK_OUTCOMES: CheckOutcome[] = ['Good', 'Needs Repair', 'Out of Service'];
+const SAFE_HOST_PATTERN = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
 
-function handleApiError(res: Response, error: unknown, fallbackMessage: string) {
-  if (error instanceof DomainError) {
-    res.status(error.statusCode).json({ error: error.message });
-    return;
-  }
-  console.error(fallbackMessage, error);
-  res.status(500).json({ error: fallbackMessage });
+function asyncHandler(
+  fn: (req: AuthRequest, res: Response, next: NextFunction) => Promise<void> | void
+): RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req as AuthRequest, res, next)).catch(next);
+  };
 }
 
 function getAppOrigin(req: Request): string {
@@ -82,79 +102,185 @@ function getAppOrigin(req: Request): string {
     return configured.replace(/\/+$/, '');
   }
   const forwardedProto = req.headers['x-forwarded-proto'];
-  const proto =
+  const rawProto =
     typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim()
-      ? forwardedProto.split(',')[0].trim()
-      : req.protocol || 'https';
-  const host = req.get('host') || 'localhost:3000';
-  return `${proto}://${host}`;
+      ? forwardedProto.split(',')[0].trim().toLowerCase()
+      : (req.protocol || 'https').toLowerCase();
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+  const rawHost = (req.get('host') || '').trim();
+  const safeHost = SAFE_HOST_PATTERN.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${proto}://${safeHost}`;
+}
+
+function createAuthRateLimiter(max: number, message: string) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: message },
+  });
 }
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  warnIfInsecureSessionConfig();
+  if (process.env.NODE_ENV === 'production' && !process.env.APP_URL?.trim()) {
+    console.warn(
+      '[SECURITY] APP_URL is not set in production — falling back to sanitized Host header for invitation links. Set APP_URL explicitly.'
+    );
+  }
+
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+
+  // Security headers compatible with AI Studio iframe preview and Google OAuth popups
+  app.use(
+    helmet({
+      frameguard: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      crossOriginEmbedderPolicy: false,
+      contentSecurityPolicy: false,
+    })
+  );
+  app.use(compression());
+
+  // Larger JSON limit ONLY on admin CSV catalog import; tight 256kb default elsewhere
+  const csvJsonParser = express.json({ limit: '2mb' });
+  const defaultJsonParser = express.json({ limit: '256kb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/catalog/import-csv') {
+      csvJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
+
+  // Rate limiters on public & credential endpoints
+  const loginLimiter = createAuthRateLimiter(
+    15,
+    'Příliš mnoho pokusů o přihlášení. Zkuste to prosím za 15 minut.'
+  );
+  const registerLimiter = createAuthRateLimiter(
+    10,
+    'Příliš mnoho pokusů o registraci. Zkuste to prosím za 15 minut.'
+  );
+  const passwordChangeLimiter = createAuthRateLimiter(
+    10,
+    'Příliš mnoho pokusů o změnu hesla. Zkuste to prosím za 15 minut.'
+  );
+  const invitePreviewLimiter = createAuthRateLimiter(
+    30,
+    'Příliš mnoho dotazů na ověření pozvánky. Zkuste to prosím později.'
+  );
+
+  // --- Health Probe (Cloud Run / Docker) ---
+
+  app.get('/healthz', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      res.status(200).json({ ok: true });
+    } catch (error) {
+      console.error('Health check DB probe failed:', error);
+      res.status(503).json({ ok: false });
+    }
+  });
 
   // --- Public Authentication & Invitation Preview ---
 
-  app.post('/api/auth/register', async (req, res) => {
-    try {
+  app.post(
+    '/api/auth/register',
+    registerLimiter,
+    validateBody(registerBodySchema),
+    asyncHandler(async (req, res) => {
       await ensureAppSeeded();
       const body = req.body as {
-        name?: string;
-        email?: string;
-        password?: string;
+        name: string;
+        email: string;
+        password: string;
         inviteToken?: string;
       };
       const dbUser = await registerPasswordUser({
-        name: typeof body?.name === 'string' ? body.name : '',
-        email: typeof body?.email === 'string' ? body.email : '',
-        password: typeof body?.password === 'string' ? body.password : '',
-        inviteToken: typeof body?.inviteToken === 'string' ? body.inviteToken : undefined,
+        name: body.name,
+        email: body.email,
+        password: body.password,
+        inviteToken: body.inviteToken,
       });
 
-      const token = signSessionToken({ uid: dbUser.uid, email: dbUser.email });
+      const token = signSessionToken({
+        uid: dbUser.uid,
+        email: dbUser.email,
+        tokenVersion: dbUser.tokenVersion,
+      });
       res.status(201).json({
         token,
         user: toClientUser(dbUser),
         stationSettings: toStationSettings(dbUser),
       });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se vytvořit uživatelský účet.');
-    }
-  });
+    })
+  );
 
-  app.post('/api/auth/login', async (req, res) => {
-    try {
+  app.post(
+    '/api/auth/login',
+    loginLimiter,
+    validateBody(loginBodySchema),
+    asyncHandler(async (req, res) => {
       await ensureAppSeeded();
-      const body = req.body as { email?: string; password?: string };
+      const body = req.body as { email: string; password: string };
       const dbUser = await authenticatePasswordUser({
-        email: typeof body?.email === 'string' ? body.email : '',
-        password: typeof body?.password === 'string' ? body.password : '',
+        email: body.email,
+        password: body.password,
       });
 
-      const token = signSessionToken({ uid: dbUser.uid, email: dbUser.email });
+      const token = signSessionToken({
+        uid: dbUser.uid,
+        email: dbUser.email,
+        tokenVersion: dbUser.tokenVersion,
+      });
       res.json({
         token,
         user: toClientUser(dbUser),
         stationSettings: toStationSettings(dbUser),
       });
-    } catch (error) {
-      handleApiError(res, error, 'Přihlášení se nezdařilo.');
-    }
-  });
+    })
+  );
 
-  app.get('/api/invitations/preview', async (req, res) => {
-    try {
+  app.post(
+    '/api/auth/change-password',
+    passwordChangeLimiter,
+    requireAuth,
+    validateBody(changePasswordBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as { currentPassword: string; newPassword: string };
+      const updated = await changeUserPassword({
+        uid: req.dbUser!.uid,
+        currentPassword: body.currentPassword,
+        newPassword: body.newPassword,
+      });
+      const token = signSessionToken({
+        uid: updated.uid,
+        email: updated.email,
+        tokenVersion: updated.tokenVersion,
+      });
+      res.json({
+        token,
+        user: toClientUser(updated),
+        stationSettings: toStationSettings(updated),
+      });
+    })
+  );
+
+  app.get(
+    '/api/invitations/preview',
+    invitePreviewLimiter,
+    asyncHandler(async (req, res) => {
       const token = typeof req.query.token === 'string' ? req.query.token : '';
       const preview = await getInvitationPreview(token);
       res.json(preview);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se ověřit pozvánku.');
-    }
-  });
+    })
+  );
 
   // --- Authenticated Bootstrap & Session Profile ---
 
@@ -166,8 +292,10 @@ async function startServer() {
     });
   });
 
-  app.get('/api/bootstrap', requireAuth, async (req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/bootstrap',
+    requireAuth,
+    asyncHandler(async (req, res) => {
       const dbUser = req.dbUser!;
       const [categories, models, inventory, logs, pendingInvitationsForUser] = await Promise.all([
         getAllCategories(),
@@ -175,7 +303,7 @@ async function startServer() {
         dbUser.stationId
           ? getStationInventory(dbUser.stationId, dbUser.warningDaysBeforeDue)
           : Promise.resolve([]),
-        dbUser.stationId ? getStationLogs(dbUser.stationId) : Promise.resolve([]),
+        dbUser.stationId ? getStationLogs(dbUser.stationId, undefined, 500) : Promise.resolve([]),
         getPendingInvitationsForEmail(dbUser.email),
       ]);
       res.json({
@@ -187,71 +315,62 @@ async function startServer() {
         logs,
         pendingInvitationsForUser,
       });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst data aplikace.');
-    }
-  });
+    })
+  );
 
-  app.post('/api/account/create-station', requireAuth, async (req: AuthRequest, res) => {
-    try {
+  app.post(
+    '/api/account/create-station',
+    requireAuth,
+    asyncHandler(async (req, res) => {
       const updated = await createStationForUnassignedUser(req.dbUser!.uid);
       res.status(201).json({
         user: toClientUser(updated),
         stationSettings: toStationSettings(updated),
       });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se založit novou hasičskou stanici.');
-    }
-  });
+    })
+  );
 
-  app.post('/api/invitations/accept', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const body = req.body as { token?: string };
-      if (!body?.token?.trim()) {
-        res.status(400).json({ error: 'Chybí token pozvánky.' });
-        return;
-      }
+  app.post(
+    '/api/invitations/accept',
+    requireAuth,
+    validateBody(acceptInvitationBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as { token: string };
       const updated = await acceptStationInvitation(req.dbUser!, body.token);
       res.json({
         user: toClientUser(updated),
         stationSettings: toStationSettings(updated),
       });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se přijmout pozvánku.');
-    }
-  });
+    })
+  );
 
-  app.put('/api/settings', requireAuth, requireManager, async (req: AuthRequest, res) => {
-    try {
+  app.put(
+    '/api/settings',
+    requireAuth,
+    requireManager,
+    validateBody(settingsBodySchema),
+    asyncHandler(async (req, res) => {
       const body = req.body as {
         userName?: string;
         userEmail?: string;
-        stationSettings?: StationSettings;
+        stationSettings: StationSettings;
       };
-      if (
-        !body?.stationSettings ||
-        typeof body.stationSettings.stationName !== 'string' ||
-        !body.stationSettings.stationName.trim()
-      ) {
-        res.status(400).json({ error: 'Zadejte platný název stanice.' });
-        return;
-      }
-
       const result = await updateUserAndStationSettings(req.dbUser!, {
         userName: typeof body.userName === 'string' ? body.userName : req.dbUser!.name,
         userEmail: typeof body.userEmail === 'string' ? body.userEmail : req.dbUser!.email,
         stationSettings: body.stationSettings,
       });
       res.json(result);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit nastavení stanice.');
-    }
-  });
+    })
+  );
 
   // --- Firestation Team & Invitations (Manager / Admin) ---
 
-  app.get('/api/station/team', requireAuth, requireManager, async (req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/station/team',
+    requireAuth,
+    requireManager,
+    asyncHandler(async (req, res) => {
       const stationId = req.dbUser!.stationId!;
       const [members, invitations] = await Promise.all([
         getStationMembers(stationId),
@@ -275,294 +394,252 @@ async function startServer() {
           };
         }),
       });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst tým stanice.');
-    }
-  });
+    })
+  );
 
   app.post(
     '/api/station/members/invite',
     requireAuth,
     requireManager,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as { email?: string; role?: StationAssignableRole };
-        const role: StationAssignableRole =
-          body?.role === 'manager' || body?.role === 'specialist' || body?.role === 'user'
-            ? body.role
-            : 'user';
+    validateBody(inviteMemberBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as { email: string; role: StationAssignableRole };
+      const result = await inviteOrConnectUserToStation(req.dbUser!, {
+        email: body.email,
+        role: body.role,
+      });
 
-        const result = await inviteOrConnectUserToStation(req.dbUser!, {
-          email: typeof body?.email === 'string' ? body.email : '',
-          role,
+      if (result.mode === 'connected') {
+        res.status(200).json({
+          mode: 'connected',
+          member: result.member,
         });
-
-        if (result.mode === 'connected') {
-          res.status(200).json({
-            mode: 'connected',
-            member: result.member,
-          });
-          return;
-        }
-
-        const origin = getAppOrigin(req);
-        const inviteUrl = `${origin}/?invite=${encodeURIComponent(result.invitation.token)}`;
-        const mailParams = {
-          toEmail: result.invitation.email,
-          stationName: req.dbUser!.stationName || 'Hasičská stanice',
-          inviterName: req.dbUser!.name,
-          role: result.invitation.role,
-          inviteUrl,
-        };
-        const mailtoUrl = buildInvitationMailtoUrl(mailParams);
-        const emailResult = await sendStationInvitationEmail(mailParams);
-
-        res.status(201).json({
-          mode: 'invited',
-          invitation: result.invitation,
-          inviteUrl,
-          mailtoUrl,
-          emailSent: emailResult.sent,
-          emailNotice: emailResult.reason,
-          existingUserInOtherStation: result.existingUserInOtherStation,
-        });
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se pozvat uživatele do stanice.');
+        return;
       }
-    }
+
+      const origin = getAppOrigin(req);
+      const inviteUrl = `${origin}/?invite=${encodeURIComponent(result.invitation.token)}`;
+      const mailParams = {
+        toEmail: result.invitation.email,
+        stationName: req.dbUser!.stationName || 'Hasičská stanice',
+        inviterName: req.dbUser!.name,
+        role: result.invitation.role,
+        inviteUrl,
+      };
+      const mailtoUrl = buildInvitationMailtoUrl(mailParams);
+      const emailResult = await sendStationInvitationEmail(mailParams);
+
+      res.status(201).json({
+        mode: 'invited',
+        invitation: result.invitation,
+        inviteUrl,
+        mailtoUrl,
+        emailSent: emailResult.sent,
+        emailNotice: emailResult.reason,
+        existingUserInOtherStation: result.existingUserInOtherStation,
+      });
+    })
   );
 
   app.put(
     '/api/station/members/:uid/role',
     requireAuth,
     requireManager,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as { role?: StationAssignableRole };
-        if (
-          body?.role !== 'manager' &&
-          body?.role !== 'specialist' &&
-          body?.role !== 'user'
-        ) {
-          res.status(400).json({ error: 'Vyberte platnou roli (Správce, Technik, Uživatel).' });
-          return;
-        }
-        const updated = await updateStationMemberRole(req.dbUser!, req.params.uid, body.role);
-        res.json(updated);
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se upravit roli uživatele.');
-      }
-    }
+    validateBody(updateMemberRoleBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as { role: StationAssignableRole };
+      const updated = await updateStationMemberRole(req.dbUser!, req.params.uid, body.role);
+      res.json(updated);
+    })
   );
 
   app.delete(
     '/api/station/members/:uid',
     requireAuth,
     requireManager,
-    async (req: AuthRequest, res) => {
-      try {
-        await disconnectStationMember(req.dbUser!, req.params.uid);
-        res.status(204).end();
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se odpojit uživatele ze stanice.');
-      }
-    }
+    asyncHandler(async (req, res) => {
+      await disconnectStationMember(req.dbUser!, req.params.uid);
+      res.status(204).end();
+    })
   );
 
   app.delete(
     '/api/station/invitations/:id',
     requireAuth,
     requireManager,
-    async (req: AuthRequest, res) => {
-      try {
-        await revokeStationInvitation(req.dbUser!.stationId!, req.params.id);
-        res.status(204).end();
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se zrušit pozvánku.');
-      }
-    }
+    asyncHandler(async (req, res) => {
+      await revokeStationInvitation(req.dbUser!.stationId!, req.params.id);
+      res.status(204).end();
+    })
   );
 
   // --- Global Admin User & Station Management ---
 
-  app.get('/api/admin/users', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/admin/users',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (_req, res) => {
       const [allUsers, allStations] = await Promise.all([
         adminListAllUsers(),
         adminListAllStations(),
       ]);
       res.json({ users: allUsers, stations: allStations });
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst seznam uživatelů.');
-    }
-  });
+    })
+  );
 
-  app.put('/api/admin/users/:uid', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
+  app.put(
+    '/api/admin/users/:uid',
+    requireAuth,
+    requireAdmin,
+    validateBody(adminUpdateUserBodySchema),
+    asyncHandler(async (req, res) => {
       const body = req.body as {
         name?: string;
-        role?: UserRole;
+        role?: 'admin' | 'manager' | 'specialist' | 'user';
         stationId?: string | null;
       };
       const updated = await adminUpdateUser(req.dbUser!.uid, req.params.uid, {
-        name: typeof body?.name === 'string' ? body.name : undefined,
-        role: body?.role,
-        stationId: body?.stationId,
+        name: body.name,
+        role: body.role,
+        stationId: body.stationId,
       });
       res.json(updated);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se upravit uživatele.');
-    }
-  });
+    })
+  );
 
-  app.delete('/api/admin/users/:uid', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
+  app.delete(
+    '/api/admin/users/:uid',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
       await adminDeleteUser(req.dbUser!.uid, req.params.uid);
       res.status(204).end();
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se odstranit uživatele.');
-    }
-  });
+    })
+  );
 
   // --- Global Equipment Categories (Read-only for everyone, Write for Admin only) ---
 
-  app.get('/api/categories', requireAuth, async (_req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/categories',
+    requireAuth,
+    asyncHandler(async (_req, res) => {
       const categories = await getAllCategories();
       res.json(categories);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst kategorie.');
-    }
-  });
+    })
+  );
 
-  app.put('/api/categories/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
+  app.put(
+    '/api/categories/:id',
+    requireAuth,
+    requireAdmin,
+    validateBody(categoryBodySchema),
+    asyncHandler(async (req, res) => {
       const category = req.body as EquipmentCategory;
-      if (!category || typeof category.name !== 'string' || !category.name.trim()) {
-        res.status(400).json({ error: 'Název kategorie je povinný.' });
-        return;
-      }
       const saved = await upsertCategory({ ...category, id: req.params.id });
       res.json(saved);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit kategorii.');
-    }
-  });
+    })
+  );
 
   // --- Global Equipment Models (Read-only for everyone, Write for Admin only) ---
 
-  app.get('/api/models', requireAuth, async (_req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/models',
+    requireAuth,
+    asyncHandler(async (_req, res) => {
       const models = await getAllModels();
       res.json(models);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst globální modely.');
-    }
-  });
+    })
+  );
 
   app.post(
     '/api/models/from-category',
     requireAuth,
     requireAdmin,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as {
-          categoryId?: string;
-          name?: string;
-          manufacturer?: string;
-          checkIntervalDays?: number;
-        };
-        if (!body?.categoryId || !body?.name?.trim()) {
-          res.status(400).json({ error: 'Kategorie a název modelu jsou povinné.' });
-          return;
-        }
-        const created = await createModelFromCategoryDefaults({
-          categoryId: body.categoryId,
-          name: body.name,
-          manufacturer: body.manufacturer,
-          checkIntervalDays: body.checkIntervalDays,
-          createdByAdmin: true,
-        });
-        res.status(201).json(created);
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se vytvořit globální model.');
-      }
-    }
+    validateBody(createModelFromCategoryBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as {
+        categoryId: string;
+        name: string;
+        manufacturer?: string;
+        checkIntervalDays?: number;
+      };
+      const created = await createModelFromCategoryDefaults({
+        categoryId: body.categoryId,
+        name: body.name,
+        manufacturer: body.manufacturer,
+        checkIntervalDays: body.checkIntervalDays,
+        createdByAdmin: true,
+      });
+      res.status(201).json(created);
+    })
   );
 
-  app.put('/api/models/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
+  app.put(
+    '/api/models/:id',
+    requireAuth,
+    requireAdmin,
+    validateBody(upsertModelBodySchema),
+    asyncHandler(async (req, res) => {
       const body = req.body as {
-        model?: GlobalEquipmentModel;
-        syncIntervalToExistingUnits?: boolean;
+        model: GlobalEquipmentModel;
+        syncIntervalToExistingUnits: boolean;
       };
-      const model = body?.model;
-      if (!model || typeof model.name !== 'string' || !model.name.trim() || !model.categoryId) {
-        res.status(400).json({ error: 'Neplatná data modelu.' });
-        return;
-      }
       const saved = await upsertModel(
-        { ...model, id: req.params.id },
-        Boolean(body.syncIntervalToExistingUnits),
+        { ...body.model, id: req.params.id },
+        body.syncIntervalToExistingUnits,
         req.dbUser!.stationId,
         req.dbUser!.warningDaysBeforeDue
       );
       res.json(saved);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit model.');
-    }
-  });
+    })
+  );
 
-  app.delete('/api/models/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-    try {
+  app.delete(
+    '/api/models/:id',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
       await deleteModelById(req.params.id);
       res.status(204).end();
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se odstranit model.');
-    }
-  });
+    })
+  );
 
   app.post(
     '/api/catalog/import-csv',
     requireAuth,
     requireAdmin,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as { categories?: EquipmentCategory[] };
-        if (!Array.isArray(body?.categories) || body.categories.length === 0) {
-          res.status(400).json({ error: 'Ze souboru CSV nebyly načteny žádné kategorie.' });
-          return;
-        }
-        const summary = await importGlobalCatalogCategories(body.categories);
-        res.json(summary);
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se aktualizovat globální katalog.');
-      }
-    }
+    validateBody(importCatalogCsvBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as { categories: EquipmentCategory[] };
+      const summary = await importGlobalCatalogCategories(body.categories);
+      res.json(summary);
+    })
   );
 
   // --- Station Inventory (Read: all station roles; Edit/Delete: Specialist, Manager, Admin) ---
 
-  app.get('/api/inventory', requireAuth, requireStation, async (req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/inventory',
+    requireAuth,
+    requireStation,
+    asyncHandler(async (req, res) => {
       const dbUser = req.dbUser!;
       const items = await getStationInventory(dbUser.stationId!, dbUser.warningDaysBeforeDue);
       res.json(items);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst inventář.');
-    }
-  });
+    })
+  );
 
-  app.put('/api/inventory/:id', requireAuth, requireSpecialist, async (req: AuthRequest, res) => {
-    try {
+  app.put(
+    '/api/inventory/:id',
+    requireAuth,
+    requireSpecialist,
+    validateBody(equipmentBodySchema),
+    asyncHandler(async (req, res) => {
       const item = req.body as Equipment;
       const targetId = req.params.id.trim().toUpperCase();
       if (!isValidEquipmentId(targetId)) {
         res.status(400).json({ error: 'ID vybavení musí mít přesně 6 znaků (A-Z, 0-9).' });
-        return;
-      }
-      if (!item || !item.name?.trim() || !item.categoryId || !item.modelId) {
-        res.status(400).json({ error: 'Chybí povinné údaje vybavení.' });
         return;
       }
       const dbUser = req.dbUser!;
@@ -572,48 +649,39 @@ async function startServer() {
         { ...item, id: targetId }
       );
       res.json(saved);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit vybavení.');
-    }
-  });
+    })
+  );
 
   app.put(
     '/api/inventory/:oldId/rename',
     requireAuth,
     requireSpecialist,
-    async (req: AuthRequest, res) => {
-      try {
-        const newItem = req.body as Equipment;
-        if (!newItem || !isValidEquipmentId(newItem.id)) {
-          res.status(400).json({ error: 'Nové ID vybavení musí mít přesně 6 znaků (A-Z, 0-9).' });
-          return;
-        }
-        const dbUser = req.dbUser!;
-        const renamed = await renameStationEquipment(
-          dbUser.stationId!,
-          dbUser.warningDaysBeforeDue,
-          req.params.oldId,
-          newItem
-        );
-        res.json(renamed);
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se přejmenovat položku vybavení.');
+    validateBody(equipmentBodySchema),
+    asyncHandler(async (req, res) => {
+      const newItem = req.body as Equipment;
+      if (!newItem.id || !isValidEquipmentId(newItem.id)) {
+        res.status(400).json({ error: 'Nové ID vybavení musí mít přesně 6 znaků (A-Z, 0-9).' });
+        return;
       }
-    }
+      const dbUser = req.dbUser!;
+      const renamed = await renameStationEquipment(
+        dbUser.stationId!,
+        dbUser.warningDaysBeforeDue,
+        req.params.oldId,
+        newItem
+      );
+      res.json(renamed);
+    })
   );
 
   app.delete(
     '/api/inventory/:id',
     requireAuth,
     requireSpecialist,
-    async (req: AuthRequest, res) => {
-      try {
-        await deleteStationEquipment(req.dbUser!.stationId!, req.params.id);
-        res.status(204).end();
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se odstranit vybavení.');
-      }
-    }
+    asyncHandler(async (req, res) => {
+      await deleteStationEquipment(req.dbUser!.stationId!, req.params.id);
+      res.status(204).end();
+    })
   );
 
   // --- Individual Equipment Check (All station roles including 'user') ---
@@ -622,126 +690,119 @@ async function startServer() {
     '/api/inventory/:id/check',
     requireAuth,
     requireStation,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as {
-          checkDate?: string;
-          performedBy?: string;
-          notes?: string;
-          statusAfter?: CheckOutcome;
-          completedTasks?: string[];
-        };
-        if (
-          !body ||
-          !body.performedBy?.trim() ||
-          !body.statusAfter ||
-          !VALID_CHECK_OUTCOMES.includes(body.statusAfter)
-        ) {
-          res.status(400).json({ error: 'Neplatný záznam kontroly.' });
-          return;
-        }
-        const dbUser = req.dbUser!;
-        const result = await recordIndividualEquipmentCheck(
-          dbUser.stationId!,
-          dbUser.uid,
-          dbUser.warningDaysBeforeDue,
-          req.params.id,
-          {
-            checkDate: body.checkDate,
-            performedBy: body.performedBy,
-            notes: typeof body.notes === 'string' ? body.notes : '',
-            statusAfter: body.statusAfter,
-            completedTasks: Array.isArray(body.completedTasks) ? body.completedTasks : [],
-          }
-        );
-        res.status(201).json(result);
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se uložit záznam kontroly.');
-      }
-    }
+    validateBody(individualCheckBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as {
+        checkDate?: string;
+        performedBy: string;
+        notes: string;
+        statusAfter: 'Good' | 'Needs Repair' | 'Out of Service';
+        completedTasks: string[];
+      };
+      const dbUser = req.dbUser!;
+      const result = await recordIndividualEquipmentCheck(
+        dbUser.stationId!,
+        dbUser.uid,
+        dbUser.warningDaysBeforeDue,
+        req.params.id,
+        body
+      );
+      res.status(201).json(result);
+    })
   );
 
   // --- Maintenance Logs & Bulk Checks ---
 
-  app.get('/api/logs', requireAuth, requireStation, async (req: AuthRequest, res) => {
-    try {
+  app.get(
+    '/api/logs',
+    requireAuth,
+    requireStation,
+    asyncHandler(async (req, res) => {
       const equipmentId =
         typeof req.query.equipmentId === 'string' && req.query.equipmentId.trim()
           ? req.query.equipmentId.trim()
           : undefined;
-      const logs = await getStationLogs(req.dbUser!.stationId!, equipmentId);
+      const rawLimit =
+        typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined;
+      const limit =
+        typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+          ? rawLimit
+          : undefined;
+      const logs = await getStationLogs(req.dbUser!.stationId!, equipmentId, limit);
       res.json(logs);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se načíst historii kontrol.');
-    }
-  });
+    })
+  );
 
-  app.post('/api/logs', requireAuth, requireStation, async (req: AuthRequest, res) => {
-    try {
-      const log = req.body as MaintenanceLog;
-      if (
-        !log ||
-        !log.equipmentId ||
-        !log.performedBy?.trim() ||
-        !VALID_CHECK_OUTCOMES.includes(log.statusAfter)
-      ) {
-        res.status(400).json({ error: 'Neplatný záznam kontroly.' });
-        return;
-      }
-      const created = await createMaintenanceLog(req.dbUser!.stationId!, req.dbUser!.uid, log);
+  app.post(
+    '/api/logs',
+    requireAuth,
+    requireStation,
+    validateBody(maintenanceLogBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as {
+        equipmentId: string;
+        checkDate?: string;
+        performedBy: string;
+        notes: string;
+        statusAfter: 'Good' | 'Needs Repair' | 'Out of Service';
+        completedTasks: string[];
+      };
+      const created = await createMaintenanceLog(req.dbUser!.stationId!, req.dbUser!.uid, {
+        equipmentId: body.equipmentId,
+        checkDate: body.checkDate || new Date().toISOString(),
+        performedBy: body.performedBy,
+        notes: body.notes,
+        statusAfter: body.statusAfter,
+        completedTasks: body.completedTasks,
+      });
       res.status(201).json(created);
-    } catch (error) {
-      handleApiError(res, error, 'Nepodařilo se uložit záznam kontroly.');
-    }
-  });
+    })
+  );
 
   app.post(
     '/api/checks/bulk',
     requireAuth,
     requireSpecialist,
-    async (req: AuthRequest, res) => {
-      try {
-        const body = req.body as {
-          equipmentIds?: string[];
-          logData?: {
-            performedBy?: string;
-            notes?: string;
-            statusAfter?: CheckOutcome;
-            completedTasks?: string[];
-          };
+    validateBody(bulkCheckBodySchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as {
+        equipmentIds: string[];
+        logData: {
+          performedBy: string;
+          notes: string;
+          statusAfter: 'Good' | 'Needs Repair' | 'Out of Service';
+          completedTasks: string[];
         };
-        if (
-          !Array.isArray(body?.equipmentIds) ||
-          body.equipmentIds.length === 0 ||
-          !body.logData?.performedBy?.trim() ||
-          !body.logData?.statusAfter ||
-          !VALID_CHECK_OUTCOMES.includes(body.logData.statusAfter)
-        ) {
-          res.status(400).json({ error: 'Neplatné parametry hromadné kontroly.' });
-          return;
-        }
-
-        const dbUser = req.dbUser!;
-        const updatedCount = await performStationBulkCheck(
-          dbUser.stationId!,
-          dbUser.uid,
-          dbUser.warningDaysBeforeDue,
-          body.equipmentIds,
-          {
-            performedBy: body.logData.performedBy,
-            notes: body.logData.notes ?? '',
-            statusAfter: body.logData.statusAfter,
-            completedTasks: Array.isArray(body.logData.completedTasks)
-              ? body.logData.completedTasks
-              : [],
-          }
-        );
-        res.json({ updatedCount });
-      } catch (error) {
-        handleApiError(res, error, 'Nepodařilo se zapsat hromadnou kontrolu.');
-      }
-    }
+      };
+      const dbUser = req.dbUser!;
+      const updatedCount = await performStationBulkCheck(
+        dbUser.stationId!,
+        dbUser.uid,
+        dbUser.warningDaysBeforeDue,
+        body.equipmentIds,
+        body.logData
+      );
+      res.json({ updatedCount });
+    })
   );
+
+  // --- Central API Error Middleware ---
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err instanceof DomainError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Neplatný formát JSON požadavku.' });
+      return;
+    }
+    console.error(`API error on ${req.method} ${req.path}:`, err);
+    res.status(500).json({ error: 'Nastala neočekávaná chyba serveru. Zkuste to prosím znovu.' });
+  });
 
   // --- Frontend Serving (Vite dev middleware or static dist build) ---
 
@@ -754,6 +815,13 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        immutable: true,
+        maxAge: '1y',
+      })
+    );
     app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -761,9 +829,35 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  // Run one-time startup seed eagerly (non-fatal if DB is waking from scale-to-zero; routes also guard lazily)
+  void ensureAppSeeded().catch((err) => {
+    console.warn('Initial startup seed check deferred until first request:', err?.message || err);
+  });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`FireGuard server listening on http://0.0.0.0:${PORT}`);
   });
+
+  // Graceful shutdown for Cloud Run / container SIGTERM & SIGINT
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down FireGuard server gracefully...`);
+    server.close(() => {
+      pool
+        .end()
+        .catch((err) => console.error('Error closing PostgreSQL pool:', err))
+        .finally(() => process.exit(0));
+    });
+    setTimeout(() => {
+      console.error('Forced shutdown after timeout.');
+      process.exit(1);
+    }, 10000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

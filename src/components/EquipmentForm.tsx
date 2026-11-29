@@ -12,7 +12,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { COMMON_PERFORMER_ROLES } from '../data/jsdhoDefaults';
+import { COMMON_PERFORMER_ROLES } from '../data/performerRoles';
 import {
   Equipment,
   EquipmentCategory,

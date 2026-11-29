@@ -146,6 +146,22 @@ export const apiService = {
     return { user: res.user, stationSettings: res.stationSettings };
   },
 
+  async changePassword(params: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ user: User; stationSettings: StationSettings }> {
+    const res = await apiRequest<{
+      token: string;
+      user: User;
+      stationSettings: StationSettings;
+    }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    setPasswordSessionToken(res.token);
+    return { user: res.user, stationSettings: res.stationSettings };
+  },
+
   async previewInvitation(token: string): Promise<InvitePreview> {
     return publicRequest<InvitePreview>(
       `/api/invitations/preview?token=${encodeURIComponent(token)}`

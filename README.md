@@ -18,8 +18,8 @@
 - **Structured 6-Character Equipment Codes & QR Labels**:
   - Uses an ultra-strict 26-character alphabet omitting lookalikes (`0, O, 1, I, L, U, 5, S, 8, B`).
   - Starts with a customizable 2-character Place prefix (e.g., `CA` for CAS 30R, `DA` for Dopravní automobil, `CN` for Člun) followed by 3 semi-random characters and an **ISO/IEC 7064 Mod 27,26** check character for instant typo detection.
-  - Built-in camera QR scanner, manual lookup with typo diagnostics, printable QR label sheets, and CSV export.
-- **PostgreSQL-Only Persistence**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency.
+  - Built-in camera QR scanner, manual lookup with typo diagnostics, deep-link QR labels (`/?id=XXXXXX` for native phone cameras), printable QR label sheets, and CSV export.
+- **PostgreSQL-Only Persistence**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency (Firebase is used strictly for optional Google OAuth sign-in).
 
 ---
 
@@ -60,11 +60,12 @@
 | `npm run build` | Builds the production React frontend bundle into `dist/` |
 | `npm run start` | Runs the production Node.js 22 server (`node server.ts`) serving `dist/` and `/api/*` |
 | `npm run lint` | Runs strict TypeScript typechecking (`tsc --noEmit`) |
+| `npm test` | Runs Vitest unit tests (`vitest run`) covering code engine, auth crypto, status logic, and Zod schemas |
 
 ---
 
 ## Deployment
 
-FireGuard includes a production `Dockerfile` (`node:22-slim`) and a GitHub Actions workflow (`.github/workflows/deploy.yml`) that automatically typechecks, builds, and redeploys to **Google Cloud Run** on every push to `main`.
+FireGuard includes a multi-stage non-root `Dockerfile` (`node:22-slim` with `/healthz` healthcheck) and a GitHub Actions workflow (`.github/workflows/deploy.yml`) that automatically typechecks, runs unit tests, builds, and redeploys to **Google Cloud Run** on every push to `main`.
 
 See **[APP.md](./APP.md)** for full environment variable documentation, Cloud Run CI/CD secrets/variables setup, database schema details, and system architecture.

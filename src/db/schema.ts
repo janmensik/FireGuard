@@ -1,12 +1,14 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import type {
   CheckOutcome,
@@ -29,46 +31,65 @@ export const stations = pgTable('stations', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-export const stationLocations = pgTable('station_locations', {
-  id: text('id').primaryKey(),
-  stationId: text('station_id')
-    .references(() => stations.id, { onDelete: 'cascade' })
-    .notNull(),
-  name: text('name').notNull(),
-  codePrefix: text('code_prefix').notNull().default(''),
-  sortOrder: integer('sort_order').notNull().default(0),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const stationLocations = pgTable(
+  'station_locations',
+  {
+    id: text('id').primaryKey(),
+    stationId: text('station_id')
+      .references(() => stations.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    codePrefix: text('code_prefix').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('station_locations_station_idx').on(table.stationId)]
+);
 
-export const users = pgTable('users', {
-  id: serial('id').primaryKey(),
-  uid: text('uid').notNull().unique(),
-  email: text('email').notNull(),
-  name: text('name').notNull(),
-  passwordHash: text('password_hash'),
-  authProvider: text('auth_provider').notNull().default('google'),
-  role: text('role').$type<UserRole>().notNull().default('user'),
-  stationId: text('station_id').references(() => stations.id, { onDelete: 'set null' }),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    uid: text('uid').notNull().unique(),
+    email: text('email').notNull(),
+    name: text('name').notNull(),
+    passwordHash: text('password_hash'),
+    authProvider: text('auth_provider').notNull().default('google'),
+    role: text('role').$type<UserRole>().notNull().default('user'),
+    stationId: text('station_id').references(() => stations.id, { onDelete: 'set null' }),
+    tokenVersion: integer('token_version').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('users_email_lower_idx').on(sql`lower(${table.email})`),
+    index('users_station_idx').on(table.stationId),
+  ]
+);
 
-export const stationInvitations = pgTable('station_invitations', {
-  id: text('id').primaryKey(),
-  stationId: text('station_id')
-    .references(() => stations.id, { onDelete: 'cascade' })
-    .notNull(),
-  email: text('email').notNull(),
-  role: text('role').$type<StationAssignableRole>().notNull().default('user'),
-  token: text('token').notNull().unique(),
-  status: text('status').$type<'pending' | 'accepted' | 'revoked'>().notNull().default('pending'),
-  invitedByUid: text('invited_by_uid').references(() => users.uid, { onDelete: 'set null' }),
-  invitedByName: text('invited_by_name').notNull().default(''),
-  expiresAt: timestamp('expires_at').notNull(),
-  acceptedAt: timestamp('accepted_at'),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const stationInvitations = pgTable(
+  'station_invitations',
+  {
+    id: text('id').primaryKey(),
+    stationId: text('station_id')
+      .references(() => stations.id, { onDelete: 'cascade' })
+      .notNull(),
+    email: text('email').notNull(),
+    role: text('role').$type<StationAssignableRole>().notNull().default('user'),
+    token: text('token').notNull().unique(),
+    status: text('status').$type<'pending' | 'accepted' | 'revoked'>().notNull().default('pending'),
+    invitedByUid: text('invited_by_uid').references(() => users.uid, { onDelete: 'set null' }),
+    invitedByName: text('invited_by_name').notNull().default(''),
+    expiresAt: timestamp('expires_at').notNull(),
+    acceptedAt: timestamp('accepted_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('station_invitations_email_lower_idx').on(sql`lower(${table.email})`),
+    index('station_invitations_station_idx').on(table.stationId),
+  ]
+);
 
 export const equipmentCategories = pgTable('equipment_categories', {
   id: text('id').primaryKey(),
@@ -95,52 +116,66 @@ export const globalModels = pgTable('global_models', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-export const equipment = pgTable('equipment', {
-  id: text('id').primaryKey(),
-  stationId: text('station_id')
-    .references(() => stations.id, { onDelete: 'cascade' })
-    .notNull(),
-  name: text('name').notNull(),
-  inventoryNumber: text('inventory_number'),
-  serialNumber: text('serial_number'),
-  categoryId: text('category_id')
-    .references(() => equipmentCategories.id, { onDelete: 'restrict' })
-    .notNull(),
-  modelId: text('model_id')
-    .references(() => globalModels.id, { onDelete: 'restrict' })
-    .notNull(),
-  lastCheckDate: timestamp('last_check_date'),
-  nextCheckDate: timestamp('next_check_date'),
-  maintenanceFrequency: integer('maintenance_frequency').notNull().default(30),
-  locationId: text('location_id').references(() => stationLocations.id, {
-    onDelete: 'set null',
-  }),
-  location: text('location').notNull().default(''),
-  status: text('status').$type<EquipmentStatus>().notNull().default('Good'),
-  notes: text('notes').notNull().default(''),
-  customChecks: jsonb('custom_checks').$type<PeriodicalCheckTask[] | null>(),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const equipment = pgTable(
+  'equipment',
+  {
+    id: text('id').primaryKey(),
+    stationId: text('station_id')
+      .references(() => stations.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    inventoryNumber: text('inventory_number'),
+    serialNumber: text('serial_number'),
+    categoryId: text('category_id')
+      .references(() => equipmentCategories.id, { onDelete: 'restrict' })
+      .notNull(),
+    modelId: text('model_id')
+      .references(() => globalModels.id, { onDelete: 'restrict' })
+      .notNull(),
+    lastCheckDate: timestamp('last_check_date'),
+    nextCheckDate: timestamp('next_check_date'),
+    maintenanceFrequency: integer('maintenance_frequency').notNull().default(30),
+    locationId: text('location_id').references(() => stationLocations.id, {
+      onDelete: 'set null',
+    }),
+    location: text('location').notNull().default(''),
+    status: text('status').$type<EquipmentStatus>().notNull().default('Good'),
+    notes: text('notes').notNull().default(''),
+    customChecks: jsonb('custom_checks').$type<PeriodicalCheckTask[] | null>(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('equipment_station_idx').on(table.stationId),
+    index('equipment_station_next_check_idx').on(table.stationId, table.nextCheckDate),
+  ]
+);
 
-export const maintenanceLogs = pgTable('maintenance_logs', {
-  id: text('id').primaryKey(),
-  stationId: text('station_id')
-    .references(() => stations.id, { onDelete: 'cascade' })
-    .notNull(),
-  equipmentId: text('equipment_id')
-    .references(() => equipment.id, { onDelete: 'cascade', onUpdate: 'cascade' })
-    .notNull(),
-  performedByUid: text('performed_by_uid').references(() => users.uid, {
-    onDelete: 'set null',
-  }),
-  performedBy: text('performed_by').notNull(),
-  checkDate: timestamp('check_date').notNull(),
-  notes: text('notes').notNull().default(''),
-  statusAfter: text('status_after').$type<CheckOutcome>().notNull(),
-  completedTasks: jsonb('completed_tasks').$type<string[]>().notNull().default([]),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const maintenanceLogs = pgTable(
+  'maintenance_logs',
+  {
+    id: text('id').primaryKey(),
+    stationId: text('station_id')
+      .references(() => stations.id, { onDelete: 'cascade' })
+      .notNull(),
+    equipmentId: text('equipment_id')
+      .references(() => equipment.id, { onDelete: 'cascade', onUpdate: 'cascade' })
+      .notNull(),
+    performedByUid: text('performed_by_uid').references(() => users.uid, {
+      onDelete: 'set null',
+    }),
+    performedBy: text('performed_by').notNull(),
+    checkDate: timestamp('check_date').notNull(),
+    notes: text('notes').notNull().default(''),
+    statusAfter: text('status_after').$type<CheckOutcome>().notNull(),
+    completedTasks: jsonb('completed_tasks').$type<string[]>().notNull().default([]),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('maintenance_logs_station_date_idx').on(table.stationId, table.checkDate),
+    index('maintenance_logs_equipment_idx').on(table.equipmentId),
+  ]
+);
 
 export const stationsRelations = relations(stations, ({ many }) => ({
   users: many(users),

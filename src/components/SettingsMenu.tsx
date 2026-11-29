@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Layers, LogOut, Settings, Shield, SlidersHorizontal, Users } from 'lucide-react';
+import { KeyRound, Layers, LogOut, Settings, Shield, SlidersHorizontal, Users } from 'lucide-react';
 import { User } from '../types';
 import { getRoleLabel } from '../utils';
 
@@ -8,6 +8,7 @@ interface SettingsMenuProps {
   isAdmin: boolean;
   canManageStation: boolean;
   onOpenSettings: () => void;
+  onOpenChangePassword?: () => void;
   onOpenTeam: () => void;
   onOpenAdminUsers: () => void;
   onOpenCatalog: () => void;
@@ -19,6 +20,7 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({
   isAdmin,
   canManageStation,
   onOpenSettings,
+  onOpenChangePassword,
   onOpenTeam,
   onOpenAdminUsers,
   onOpenCatalog,
@@ -46,6 +48,10 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [open]);
+
+  const canChangePassword =
+    Boolean(onOpenChangePassword) &&
+    (user.authProvider === 'password' || user.authProvider === 'both');
 
   return (
     <div ref={containerRef} className="relative">
@@ -138,6 +144,21 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({
               <Layers className="h-4 w-4 shrink-0 text-slate-500" />
               <span>Globální katalog</span>
             </button>
+
+            {canChangePassword && onOpenChangePassword && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenChangePassword();
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+              >
+                <KeyRound className="h-4 w-4 shrink-0 text-slate-500" />
+                <span>Změnit heslo</span>
+              </button>
+            )}
           </div>
 
           {/* Logout */}

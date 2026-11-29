@@ -58,13 +58,14 @@ The application is designed around a **shared read-only global catalog** of equi
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| Frontend UI | React 19, TypeScript 5.8, Vite 6 | Single-page application with modular functional components |
+| Frontend UI | React 19, TypeScript 5.8, Vite 6 (`React.lazy` + `manualChunks`) | Single-page application with code-split views/modals and QR deep-linking (`/?id=`) |
 | Styling | Tailwind CSS 4 (`@tailwindcss/vite`), Lucide React | Responsive desktop sidebar + mobile bottom-tab navigation, print-ready QR label sheets |
-| QR & Dates | `html5-qrcode`, `qrcode.react`, `date-fns` | Camera QR scanning, QR label rendering, Czech date/due-interval math |
-| Backend Server | Node.js 22 (native ESM `.ts`), Express 4, `tsx` (dev) | Single-process full-stack server hosting `/api/*` and SPA assets |
-| Database & ORM | PostgreSQL (Google Cloud SQL), `pg`, Drizzle ORM, `drizzle-kit` | Primary and sole persistent data store (zero Firestore usage) |
-| Authentication | Node `crypto` (`scrypt` + HMAC-SHA256), `firebase` + `firebase-admin` | Email+password auth stored in PostgreSQL; Firebase used strictly for Google OAuth popup & server-side ID token verification |
+| QR & Dates | `html5-qrcode`, `qrcode.react`, `date-fns` | Camera QR scanning, deep-link QR label rendering, Czech date/due-interval math |
+| Backend Server | Node.js 22 (native ESM `.ts`), Express 4, `helmet`, `compression`, `express-rate-limit`, `zod` | Single-process full-stack server hosting `/api/*`, `/healthz`, and compressed/cached SPA assets |
+| Database & ORM | PostgreSQL (Google Cloud SQL), `pg`, Drizzle ORM, `drizzle-kit` | Primary and sole persistent data store with indexed hot paths (zero Firestore usage) |
+| Authentication | Node `crypto` (async `scrypt` N=32768 + HMAC-SHA256 w/ `token_version`), `firebase` + `firebase-admin` | Email+password auth stored in PostgreSQL; Firebase used strictly for Google OAuth popup & server-side ID token verification |
 | Outbound Mail | `nodemailer` | Optional SMTP delivery of firestation invitation emails |
+| Automated Tests | Vitest (`npm test`) | Unit tests for equipment code engine, auth crypto, status calculation, and Zod request schemas |
 
 ---
 
@@ -88,14 +89,16 @@ The application is designed around a **shared read-only global catalog** of equi
 
 FireGuard supports two equal authentication paths backed by the same `users` table in PostgreSQL:
 
-1. **Email + Password (`auth_provider = 'password'` or `'both'`)**:
-   - Passwords are validated (min 8 chars, max 128 chars) and hashed with Node `crypto.scryptSync` using a unique 16-byte random salt (`scrypt$<saltHex>$<hashHex>`), verified via constant-time `crypto.timingSafeEqual`.
-   - Login and registration return a signed `fg1.<base64urlPayload>.<base64urlHmacSha256>` Bearer token (7-day TTL) signed with `SESSION_SECRET` (or an ephemeral 32-byte process secret if unset).
+1. **Email + Password (`auth_provider = 'password'`)**:
+   - Passwords require **minimum 10 characters** (max 128) on registration and password changes, hashed asynchronously with Node `crypto.scrypt` (`N=32768, r=8, p=1`, 64-byte key, 16-byte random salt, stored as `scrypt$32768$8$1$<salt>$<hash>`). Legacy 3-part hashes remain verifiable and are transparently upgraded on login. Missing-user logins execute a dummy `scrypt` pass to prevent timing-based account enumeration.
+   - Login, registration, and password changes return a signed `fg1.<base64urlPayload>.<base64urlHmacSha256>` Bearer token (7-day TTL) embedding `tv` (`users.token_version`) and signed with `SESSION_SECRET` (warns loudly in production if unset or `<32` chars).
+   - **Instant Revocation**: Incrementing `users.token_version` (on password change, role change, station disconnect, or Google-account linking) immediately invalidates all prior password tokens server-side in `requireAuth`.
    - **Security rule**: Password session tokens are held strictly in JavaScript memory (`src/services/googleAuth.ts`) and are never written to `localStorage` or `sessionStorage`.
-2. **Google OAuth (`auth_provider = 'google'` or `'both'`)**:
-   - Uses Firebase Auth's Google Sign-In popup in the browser to obtain a Firebase ID token, verified server-side via `firebase-admin` (`verifyIdToken`).
-   - Account linking: If a Google user signs in with a Google-verified email matching an existing email+password account, the existing user record is linked (`auth_provider = 'both'`) without breaking foreign keys or duplicating accounts.
-   - Note: `firebase-applet-config.json` is imported with Node 22 JSON import attributes (`with { type: 'json' }`). Firestore is completely unused.
+2. **Google OAuth (`auth_provider = 'google'`)**:
+   - Uses Firebase Auth's Google Sign-In popup in the browser to obtain a Firebase ID token, verified server-side via `firebase-admin` (`verifyIdToken`), requiring a verified email address (`email_verified === true`).
+   - **Pre-hijacking mitigation**: If a verified Google user signs in with an email matching an existing unverified password-registered account, the server clears `password_hash = null`, switches `auth_provider = 'google'`, and increments `token_version`, immediately invalidating any pre-registered password credentials.
+   - **Bootstrap Admin**: Initial global Admin provisioning is controlled via `BOOTSTRAP_ADMIN_EMAIL` (verified Google sign-in only) or the first verified Google user on an empty database — never hardcoded in source code and never granted via unverified password signup.
+   - Note: `firebase-applet-config.json` is imported with Node 22 JSON import attributes (`with { type: 'json' }`) solely for Google OAuth client config (`apiKey`, `authDomain`, `projectId`). Firestore is completely unused.
 
 ### 3.3 4-Tier Role-Based Access Control (RBAC)
 
@@ -226,12 +229,13 @@ equipment_categories (1) ──┬── (N) global_models (1) ── (N) equipm
 | --- | --- | --- |
 | `id` | `serial` | PK |
 | `uid` | `text` | NOT NULL UNIQUE (Firebase UID or `local-<random>`) |
-| `email` | `text` | NOT NULL (case-insensitive uniqueness enforced in repository) |
+| `email` | `text` | NOT NULL (enforced unique on `lower(email)` via `users_email_lower_idx`) |
 | `name` | `text` | NOT NULL |
-| `password_hash` | `text` | Nullable (`scrypt$<salt>$<hash>` for email+password accounts) |
+| `password_hash` | `text` | Nullable (`scrypt$32768$8$1$<salt>$<hash>` for email+password accounts) |
 | `auth_provider` | `text` | NOT NULL DEFAULT `'google'` (`'google' \| 'password' \| 'both'`) |
 | `role` | `text` | NOT NULL DEFAULT `'user'` (`'admin' \| 'manager' \| 'specialist' \| 'user'`) |
-| `station_id` | `text` | Nullable FK → `stations.id` (`ON DELETE SET NULL`) |
+| `station_id` | `text` | Nullable FK → `stations.id` (`ON DELETE SET NULL`), indexed via `users_station_idx` |
+| `token_version` | `integer` | NOT NULL DEFAULT `1` — Monotonic counter checked on every HMAC Bearer request for instant session revocation |
 | `created_at` / `updated_at` | `timestamp` | NOT NULL DEFAULT `now()` |
 
 #### `station_invitations`
@@ -306,27 +310,36 @@ equipment_categories (1) ──┬── (N) global_models (1) ── (N) equipm
 | `completed_tasks` | `jsonb` (`string[]`) | NOT NULL DEFAULT `[]` |
 | `created_at` | `timestamp` | NOT NULL DEFAULT `now()` |
 
+### Database Indexes
+- `users_email_lower_idx` (`UNIQUE` on `lower(users.email)`) & `users_station_idx` (`users.station_id`)
+- `station_locations_station_idx` (`station_locations.station_id`)
+- `station_invitations_email_lower_idx` (`lower(station_invitations.email)`) & `station_invitations_station_idx` (`station_invitations.station_id`)
+- `equipment_station_idx` (`equipment.station_id`) & `equipment_station_next_check_idx` (`equipment.station_id, equipment.next_check_date`)
+- `maintenance_logs_station_date_idx` (`maintenance_logs.station_id, maintenance_logs.check_date`) & `maintenance_logs_equipment_idx` (`maintenance_logs.equipment_id`)
+
 ---
 
 ## 5. REST API Reference
 
 All endpoints are served from `server.ts`. Protected routes require `Authorization: Bearer <token>`.
 
-### Public Authentication & Invitations
-| Method | Endpoint | Access | Purpose |
+### Public Endpoints, Health Probe & Authentication
+| Method | Endpoint | Access / Protection | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | Public | Register email+password account (auto-accepts matching invite or creates a new empty station as Manager) |
-| `POST` | `/api/auth/login` | Public | Authenticate email+password account and issue HMAC Bearer token |
-| `GET` | `/api/invitations/preview?token=...` | Public | Validate invite token and preview station name, role, and recipient email |
+| `GET` | `/healthz` | Public | Liveness/readiness probe executing `SELECT 1` against PostgreSQL (`200` / `503`) |
+| `POST` | `/api/auth/register` | Public + Rate Limit + Zod | Register email+password account (min 10-char password; auto-accepts matching invite or creates a new empty station as Manager) |
+| `POST` | `/api/auth/login` | Public + Rate Limit + Zod | Authenticate email+password account (constant-time dummy scrypt on miss) and issue HMAC Bearer token |
+| `POST` | `/api/auth/change-password` | `requireAuth` + Rate Limit + Zod | Rotate password for local password accounts, increment `token_version` (revoking other sessions), and return fresh Bearer token |
+| `GET` | `/api/invitations/preview?token=...` | Public + Rate Limit | Validate invite token and preview station name, role, and recipient email |
 
 ### Account, Bootstrap & Station Settings
 | Method | Endpoint | Middleware | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/api/me` | `requireAuth` | Return current user profile & station settings |
-| `GET` | `/api/bootstrap` | `requireAuth` | Load user, station settings (with Places + prefixes), global catalog, station inventory, logs, and pending user invitations |
+| `GET` | `/api/bootstrap` | `requireAuth` | Load user, station settings (with Places + prefixes), global catalog, station inventory, latest 500 station logs, and pending user invitations |
 | `POST` | `/api/account/create-station` | `requireAuth` | Create a new empty firestation for a disconnected user |
-| `POST` | `/api/invitations/accept` | `requireAuth` | Accept a pending station invitation matching the authenticated user's email |
-| `PUT` | `/api/settings` | `requireAuth, requireManager` | Update user profile, station metadata, warning days, and Places (with 2-char prefixes); marks `onboardingCompleted = true` |
+| `POST` | `/api/invitations/accept` | `requireAuth` + Zod | Accept a pending station invitation matching the authenticated user's email |
+| `PUT` | `/api/settings` | `requireAuth, requireManager` + Zod | Update user profile, station metadata, warning days, and Places (with 2-char prefixes); marks `onboardingCompleted = true` |
 
 ### Firestation Team & Invitations
 | Method | Endpoint | Middleware | Purpose |
@@ -371,12 +384,13 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 
 ## 6. Security Model & Safeguards
 
-- **Password Storage**: Salted `scrypt` (`N=16384, r=8, p=1`, 64-byte derived key) verified with `crypto.timingSafeEqual`.
-- **In-Memory Tokens**: Password session tokens are stored strictly in JS memory, avoiding XSS exfiltration from `localStorage`/`sessionStorage`.
-- **Strict Tenant Scoping**: Every inventory, location, team, invitation, and log query filters by `req.dbUser.stationId` on the server; client-supplied station IDs are never trusted.
-- **Parameterized Queries**: 100% of SQL queries go through Drizzle ORM bindings.
-- **Email & Invitation Safety**: Invitation emails escape HTML entities before rendering; invitation acceptance validates token status, expiration, and case-insensitive recipient email match server-side.
-- **Server-Side Code Integrity**: New and renamed 6-character equipment IDs are validated server-side against the 26-character safe alphabet and ISO 7064 Mod 27,26 check character, and verified globally unique before commit.
+- **Password Storage & Rotation**: Async salted `scrypt` (`N=32768, r=8, p=1`, 64-byte derived key, min 10-char policy) verified with `crypto.timingSafeEqual`, dummy `scrypt` on missing users to eliminate timing enumeration, transparent upgrade of legacy hashes on login, and self-service password rotation (`POST /api/auth/change-password`).
+- **In-Memory Revocable Tokens**: Password session tokens are stored strictly in JS memory (never `localStorage`/`sessionStorage`) and include `tv` (`users.token_version`), enabling instant server-side revocation on password change, role change, station disconnect, or Google-account linking.
+- **Rate Limiting & HTTP Hardening**: `helmet` security headers (configured for iframe & Google OAuth popup compatibility), `x-powered-by` disabled, `compression`, tight `256kb` default JSON body limit (`2mb` strictly on admin CSV import), and `express-rate-limit` on `/api/auth/login`, `/api/auth/register`, `/api/auth/change-password`, and `/api/invitations/preview`.
+- **Schema Validation & Server-Side IDs**: All write endpoints validate request bodies with Zod (`src/server/schemas.ts`), cap array lengths (e.g., 500 IDs on bulk checks, 200 categories on CSV import), and always generate `maintenance_logs.id` server-side via `crypto.randomUUID()`.
+- **Strict Tenant Scoping & Anti-Enumeration**: Every inventory, location, team, invitation, and log query filters by `req.dbUser.stationId` on the server; cross-station equipment ID collisions return a generic conflict message without revealing another station's existence; `?invite=` and `?id=` URL parameters are stripped from the browser address bar immediately on load.
+- **Parameterized Queries & Email Safety**: 100% of SQL queries go through Drizzle ORM bindings; invitation emails HTML-escape all dynamic fields and sanitize the `Host` header fallback when `APP_URL` is unset.
+- **Server-Side Code Integrity**: New and renamed 6-character equipment IDs are validated server-side against the 26-character safe alphabet and ISO 7064 Mod 27,26 check character, and verified unique before commit.
 
 ---
 
@@ -388,28 +402,32 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 | --- | --- | --- |
 | `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD` | Yes | PostgreSQL / Cloud SQL runtime connection credentials |
 | `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` | Migrations | Admin credentials for Drizzle Kit schema pushes |
-| `APP_URL` | Recommended | Public base URL used when generating invitation links (`https://...`) |
-| `SESSION_SECRET` | Recommended | Secret for signing HMAC-SHA256 email+password session tokens (falls back to ephemeral random secret per process if unset) |
+| `APP_URL` | Recommended | Public base URL used when generating invitation links (`https://...`); server warns in production if unset |
+| `SESSION_SECRET` | Recommended | Random secret (`>=32` chars) for signing HMAC-SHA256 password session tokens; server warns in production and falls back to an ephemeral per-instance secret if unset |
+| `BOOTSTRAP_ADMIN_EMAIL` | Optional | Verified Google email granted initial global Admin privileges on first bootstrap (replaces any hardcoded email) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional | SMTP server configuration for automatic outbound invitation emails |
 | `PORT` | Optional | HTTP listen port (`3000` in dev, `8080` in Docker/Cloud Run) |
 
 ### Docker & GitHub Actions Auto-Deploy
 
-- **`Dockerfile`**: Multi-step `node:22-slim` container that runs `npm ci`, builds the frontend via `npm run build`, sets `NODE_ENV=production` and `PORT=8080`, and boots `npm start` (`node server.ts`).
-- **`.github/workflows/deploy.yml`**: Triggered on every push to `main` (and manual `workflow_dispatch`). Runs `npm ci`, `npm run lint` (`tsc --noEmit`), `npm run build`, authenticates via `GCP_SA_KEY`, and deploys from source (`source: .`) to Google Cloud Run using repository variables `GCP_PROJECT_ID`, `CLOUD_RUN_SERVICE`, and `CLOUD_RUN_REGION` (preserving existing Cloud Run env vars and Cloud SQL connections).
+- **`Dockerfile`**: Multi-stage `node:22-slim` container — Stage 1 builds the code-split Vite bundle (`dist/`); Stage 2 installs production dependencies (`npm ci --omit=dev`), runs as non-root `USER node`, exposes port `8080`, configures a native Node `fetch` `HEALTHCHECK` against `/healthz`, and boots `npm start` (`node server.ts`) with graceful `SIGTERM`/`SIGINT` shutdown draining HTTP & PostgreSQL pool connections.
+- **`.github/workflows/deploy.yml`**: Triggered on every push to `main` (and manual `workflow_dispatch`). Runs `npm ci`, `npm run lint` (`tsc --noEmit`), `npm test` (Vitest), `npm run build`, authenticates via `GCP_SA_KEY`, and deploys from source (`source: .`) to Google Cloud Run using repository variables `GCP_PROJECT_ID`, `CLOUD_RUN_SERVICE`, and `CLOUD_RUN_REGION` (preserving existing Cloud Run env vars and Cloud SQL connections).
 
 ---
 
 ## 8. Key Source Layout Summary
 
-- `server.ts` — Express server entry point, all REST API routes, static SPA / Vite dev middleware mounting.
-- `src/db/schema.ts` — Drizzle PostgreSQL table definitions & relations.
-- `src/db/index.ts` — PostgreSQL connection pool (supports Cloud SQL Unix sockets and TCP hosts).
-- `src/db/repository.ts` — Transactional business logic, auth user CRUD, RBAC invariants, station isolation, location prefix backfill, and inventory/check persistence.
-- `src/middleware/auth.ts` — Dual Bearer token verification (`fg1.*` HMAC & Firebase ID token) + RBAC middleware guards.
-- `src/lib/authCrypto.ts` — `scrypt` password hashing, HMAC session signing/verification, random token generators.
+- `server.ts` — Express server entry point, security/compression/rate-limit middleware, `/healthz`, all REST API routes, centralized error handler, static SPA caching (`immutable` on `/assets`) / Vite dev middleware, and graceful shutdown.
+- `src/server/schemas.ts` — Zod validation schemas and `validateBody` middleware for all write endpoints.
+- `src/db/schema.ts` — Drizzle PostgreSQL table definitions, relations, `token_version`, and secondary/expression indexes.
+- `src/db/index.ts` — Exported PostgreSQL connection pool and Drizzle client.
+- `src/db/repository.ts` — Transactional business logic, auth user CRUD, password rotation, RBAC invariants, station isolation, location prefix backfill, and inventory/check persistence.
+- `src/middleware/auth.ts` — Dual Bearer token verification (`fg1.*` HMAC w/ `tokenVersion` check & verified-email Firebase ID token) + RBAC middleware guards.
+- `src/lib/authCrypto.ts` — Async `scrypt` (`N=32768`) password hashing with legacy compatibility & rehash detection, HMAC session signing/verification, random token generators.
 - `src/services/mailer.ts` — Nodemailer SMTP transport and `mailto:` fallback builder.
-- `src/utils.ts` — Shared 6-character equipment code engine (26-char safe alphabet, Place prefix suggestion, ISO 7064 Mod 27,26 check character, diagnostics), status computation, Czech formatting, CSV export.
+- `src/utils.ts` — Shared 6-character equipment code engine (26-char safe alphabet, Place prefix suggestion, ISO 7064 Mod 27,26 check character, diagnostics, QR URL parser), status computation, Czech formatting, CSV export.
+- `src/data/performerRoles.ts` — Lightweight client-side performer role autocomplete list (keeping the 42 KB `src/data/jsdhoDefaults.ts` seed rules server-only).
 - `src/services/googleAuth.ts` — Firebase Google OAuth popup + in-memory password session token store.
 - `src/services/api.ts` — Typed frontend HTTP client.
-- `src/App.tsx` & `src/components/*` — React views and modals (`LoginForm`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `MaintenanceHistory`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
+- `src/App.tsx` & `src/components/*` — React views and lazy-loaded modals (`LoginForm`, `ChangePasswordModal`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `MaintenanceHistory`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
+- `src/__tests__/*` — Vitest unit tests (`codeEngine.test.ts`, `authAndStatus.test.ts`, `schemas.test.ts`).

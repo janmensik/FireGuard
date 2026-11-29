@@ -43,6 +43,12 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
         res.status(401).json({ error: 'Uživatelský účet nebyl nalezen. Přihlaste se prosím znovu.' });
         return;
       }
+      if (payload.tv !== dbUser.tokenVersion) {
+        res.status(401).json({
+          error: 'Vaše přihlášení bylo ukončeno po změně oprávnění nebo hesla. Přihlaste se prosím znovu.',
+        });
+        return;
+      }
       req.dbUser = dbUser;
       next();
       return;
@@ -52,6 +58,11 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     const decodedToken = await adminAuth.verifyIdToken(token);
     req.firebaseUser = decodedToken;
 
+    if (!decodedToken.email || !decodedToken.email_verified) {
+      res.status(400).json({ error: 'Účet Google musí mít ověřenou e-mailovou adresu.' });
+      return;
+    }
+
     const rawInviteHeader = req.headers['x-invite-token'];
     const inviteToken =
       typeof rawInviteHeader === 'string' && rawInviteHeader.trim()
@@ -60,9 +71,9 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
 
     const dbUser = await getOrCreateGoogleUser({
       uid: decodedToken.uid,
-      email: decodedToken.email || `${decodedToken.uid}@fireguard.local`,
+      email: decodedToken.email,
       displayName: decodedToken.name,
-      emailVerified: Boolean(decodedToken.email_verified),
+      emailVerified: true,
       inviteToken,
     });
     req.dbUser = dbUser;

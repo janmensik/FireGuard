@@ -4,6 +4,13 @@ import { Check, Copy, Download, Printer, X } from 'lucide-react';
 import { Equipment, EquipmentCategory, GlobalEquipmentModel } from '../types';
 import { formatIntervalDays } from '../utils';
 
+function buildEquipmentQrValue(equipmentId: string): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/?id=${encodeURIComponent(equipmentId)}`;
+  }
+  return equipmentId;
+}
+
 interface QRCodeModalProps {
   equipment: Equipment | null;
   categoryName?: string;
@@ -92,7 +99,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
         <div className="print-label-card mt-5 flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center">
           <div ref={qrContainerRef} className="rounded-xl border border-slate-200 bg-white p-4">
             <QRCodeSVG
-              value={equipment.id}
+              value={buildEquipmentQrValue(equipment.id)}
               size={180}
               level="M"
               includeMargin={false}
@@ -212,7 +219,7 @@ export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
               >
                 <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
                   <QRCodeSVG
-                    value={item.id}
+                    value={buildEquipmentQrValue(item.id)}
                     size={84}
                     level="M"
                     includeMargin={false}

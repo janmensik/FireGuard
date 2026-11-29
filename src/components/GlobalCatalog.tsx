@@ -15,7 +15,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { COMMON_PERFORMER_ROLES } from '../data/jsdhoDefaults';
+import { COMMON_PERFORMER_ROLES } from '../data/performerRoles';
 import { exportCatalogToCsv, parseCatalogCsv } from '../services/catalogCsv';
 import {
   Equipment,

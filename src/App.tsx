@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { addDays, parseISO } from 'date-fns';
 import {
   AlertCircle,
@@ -63,21 +63,28 @@ import {
 import EquipmentCard from './components/EquipmentCard';
 import EquipmentForm from './components/EquipmentForm';
 import CheckForm from './components/CheckForm';
-import Scanner from './components/Scanner';
-import MaintenanceHistory from './components/MaintenanceHistory';
 import LoginForm from './components/LoginForm';
-import { QRCodeModal, QRLabelsSheet } from './components/QRCodeModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import ToastContainer from './components/ToastContainer';
-import GlobalCatalog from './components/GlobalCatalog';
 import QuickCheckModal from './components/QuickCheckModal';
 import SettingsMenu from './components/SettingsMenu';
-import SettingsModal from './components/SettingsModal';
-import BulkCheckModal from './components/BulkCheckModal';
 import StationOnboarding from './components/StationOnboarding';
 import UnassignedStationView from './components/UnassignedStationView';
-import StationTeamView from './components/StationTeamView';
-import AdminUsersView from './components/AdminUsersView';
+
+const Scanner = lazy(() => import('./components/Scanner'));
+const MaintenanceHistory = lazy(() => import('./components/MaintenanceHistory'));
+const GlobalCatalog = lazy(() => import('./components/GlobalCatalog'));
+const SettingsModal = lazy(() => import('./components/SettingsModal'));
+const ChangePasswordModal = lazy(() => import('./components/ChangePasswordModal'));
+const BulkCheckModal = lazy(() => import('./components/BulkCheckModal'));
+const StationTeamView = lazy(() => import('./components/StationTeamView'));
+const AdminUsersView = lazy(() => import('./components/AdminUsersView'));
+const QRCodeModal = lazy(() =>
+  import('./components/QRCodeModal').then((m) => ({ default: m.QRCodeModal }))
+);
+const QRLabelsSheet = lazy(() =>
+  import('./components/QRCodeModal').then((m) => ({ default: m.QRLabelsSheet }))
+);
 
 type View =
   | 'dashboard'
@@ -123,6 +130,7 @@ export default function App() {
   const [showScanner, setShowScanner] = useState(false);
   const [showQuickCheckPicker, setShowQuickCheckPicker] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [selectedInventoryIds, setSelectedInventoryIds] = useState<string[]>([]);
   const [showBulkCheckModal, setShowBulkCheckModal] = useState(false);
   const [stationSettings, setStationSettings] = useState<StationSettings>({
@@ -141,6 +149,11 @@ export default function App() {
     const t = params.get('invite');
     return t && t.trim() ? t.trim() : null;
   });
+  const [pendingDeepLinkId, setPendingDeepLinkId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rawId = params.get('id')?.trim().toUpperCase();
+    return rawId && isValidEquipmentId(rawId) ? rawId : null;
+  });
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
@@ -156,6 +169,21 @@ export default function App() {
   const isAdmin = user?.role === 'admin';
   const canManageStation = canManageStationRole(user?.role);
   const canEditEquipment = canEditEquipmentRole(user?.role);
+
+  // Strip sensitive/ephemeral query parameters (?invite= / ?id=) from URL bar immediately on load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('invite') || params.has('id')) {
+      params.delete('invite');
+      params.delete('id');
+      const nextSearch = params.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+      );
+    }
+  }, []);
 
   const clearInviteFromUrl = useCallback(() => {
     setInviteToken(null);
@@ -373,8 +401,19 @@ export default function App() {
     setSelectedItem(null);
     setQrModalItem(null);
     setShowSettingsModal(false);
+    setShowChangePasswordModal(false);
     setSelectedInventoryIds([]);
     setView('dashboard');
+  };
+
+  const handleChangePassword = async (params: {
+    currentPassword: string;
+    newPassword: string;
+  }) => {
+    const res = await apiService.changePassword(params);
+    setUser(res.user);
+    setStationSettings(res.stationSettings);
+    pushToast('success', 'Heslo bylo úspěšně změněno. Ostatní aktivní relace byly odhlášeny.');
   };
 
   const handleAcceptPendingInvitation = async (token: string) => {
@@ -877,6 +916,24 @@ export default function App() {
     [inventory, canEditEquipment, pushToast]
   );
 
+  // Resolve QR deep-link (/?id=XXXXXX) once authenticated, onboarded, and inventory is loaded
+  useEffect(() => {
+    if (!pendingDeepLinkId || !user?.stationId) return;
+    if (!stationSettings.onboardingCompleted && canManageStation) return;
+    if (inventory.length === 0) return;
+
+    const targetId = pendingDeepLinkId;
+    setPendingDeepLinkId(null);
+    handleScan(targetId);
+  }, [
+    pendingDeepLinkId,
+    user?.stationId,
+    stationSettings.onboardingCompleted,
+    canManageStation,
+    inventory.length,
+    handleScan,
+  ]);
+
   const handleExportCsv = () => {
     if (filteredInventory.length === 0) {
       pushToast('info', 'Žádné položky k exportu.');
@@ -1146,6 +1203,7 @@ export default function App() {
               isAdmin={isAdmin}
               canManageStation={canManageStation}
               onOpenSettings={() => setShowSettingsModal(true)}
+              onOpenChangePassword={() => setShowChangePasswordModal(true)}
               onOpenTeam={() => {
                 setSelectedItem(null);
                 setView('team');
@@ -1910,38 +1968,62 @@ export default function App() {
 
           {/* GLOBAL CATALOG VIEW */}
           {view === 'catalog' && (
-            <GlobalCatalog
-              categories={categories}
-              models={models}
-              inventory={inventory}
-              isAdmin={isAdmin}
-              initialEditModelId={catalogEditModelId}
-              onClearInitialEdit={() => setCatalogEditModelId(null)}
-              onSaveModel={handleSaveGlobalModel}
-              onDeleteModel={handleDeleteGlobalModel}
-              onSaveCategory={handleSaveCategory}
-              onImportCatalogCsv={handleImportCatalogCsv}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání globálního katalogu...
+                </div>
+              }
+            >
+              <GlobalCatalog
+                categories={categories}
+                models={models}
+                inventory={inventory}
+                isAdmin={isAdmin}
+                initialEditModelId={catalogEditModelId}
+                onClearInitialEdit={() => setCatalogEditModelId(null)}
+                onSaveModel={handleSaveGlobalModel}
+                onDeleteModel={handleDeleteGlobalModel}
+                onSaveCategory={handleSaveCategory}
+                onImportCatalogCsv={handleImportCatalogCsv}
+              />
+            </Suspense>
           )}
 
           {/* STATION TEAM VIEW (Manager / Admin) */}
           {view === 'team' && canManageStation && (
-            <StationTeamView
-              currentUser={user}
-              stationName={stationSettings.stationName || user.stationName || ''}
-              onNotify={pushToast}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání týmu stanice...
+                </div>
+              }
+            >
+              <StationTeamView
+                currentUser={user}
+                stationName={stationSettings.stationName || user.stationName || ''}
+                onNotify={pushToast}
+              />
+            </Suspense>
           )}
 
           {/* ADMIN USERS VIEW (Admin only) */}
           {view === 'admin-users' && isAdmin && (
-            <AdminUsersView
-              currentUser={user}
-              onNotify={pushToast}
-              onSelfUpdated={async () => {
-                await loadData();
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání správy uživatelů...
+                </div>
+              }
+            >
+              <AdminUsersView
+                currentUser={user}
+                onNotify={pushToast}
+                onSelfUpdated={async () => {
+                  await loadData();
+                }}
+              />
+            </Suspense>
           )}
 
           {/* ADD VIEW */}
@@ -2007,39 +2089,63 @@ export default function App() {
 
           {/* SINGLE ITEM HISTORY VIEW */}
           {view === 'history' && selectedItem && (
-            <MaintenanceHistory
-              logs={logs.filter((l) => l.equipmentId === selectedItem.id)}
-              equipmentMap={equipmentMap}
-              categoryMap={categoryMap}
-              modelMap={modelMap}
-              equipment={selectedItem}
-              onClose={() => {
-                setSelectedItem(null);
-                setView('inventory');
-              }}
-              onSelectEquipmentCheck={(eq) => openCheckView(eq, 'inventory')}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání historie kontrol...
+                </div>
+              }
+            >
+              <MaintenanceHistory
+                logs={logs.filter((l) => l.equipmentId === selectedItem.id)}
+                equipmentMap={equipmentMap}
+                categoryMap={categoryMap}
+                modelMap={modelMap}
+                equipment={selectedItem}
+                onClose={() => {
+                  setSelectedItem(null);
+                  setView('inventory');
+                }}
+                onSelectEquipmentCheck={(eq) => openCheckView(eq, 'inventory')}
+              />
+            </Suspense>
           )}
 
           {/* GLOBAL HISTORY VIEW */}
           {view === 'all-history' && (
-            <MaintenanceHistory
-              logs={logs}
-              equipmentMap={equipmentMap}
-              categoryMap={categoryMap}
-              modelMap={modelMap}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání protokolu kontrol...
+                </div>
+              }
+            >
+              <MaintenanceHistory
+                logs={logs}
+                equipmentMap={equipmentMap}
+                categoryMap={categoryMap}
+                modelMap={modelMap}
+              />
+            </Suspense>
           )}
 
           {/* QR LABELS PRINT SHEET VIEW */}
           {view === 'qr-labels' && (
-            <QRLabelsSheet
-              items={inventory}
-              categoryMap={categoryMap}
-              modelMap={modelMap}
-              stationName={user.stationName || ''}
-              onSelectEquipment={(item) => setQrModalItem(item)}
-            />
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-500">
+                  Načítání archu QR štítků...
+                </div>
+              }
+            >
+              <QRLabelsSheet
+                items={inventory}
+                categoryMap={categoryMap}
+                modelMap={modelMap}
+                stationName={user.stationName || ''}
+                onSelectEquipment={(item) => setQrModalItem(item)}
+              />
+            </Suspense>
           )}
         </main>
       </div>
@@ -2109,11 +2215,13 @@ export default function App() {
 
       {/* Modals & Overlays */}
       {showScanner && (
-        <Scanner
-          existingIds={inventory.map((i) => i.id)}
-          onScan={handleScan}
-          onClose={() => setShowScanner(false)}
-        />
+        <Suspense fallback={null}>
+          <Scanner
+            existingIds={inventory.map((i) => i.id)}
+            onScan={handleScan}
+            onClose={() => setShowScanner(false)}
+          />
+        </Suspense>
       )}
 
       <QuickCheckModal
@@ -2140,13 +2248,17 @@ export default function App() {
         onClose={() => setShowQuickCheckPicker(false)}
       />
 
-      <QRCodeModal
-        equipment={qrModalItem}
-        categoryName={qrModalItem ? categoryMap[qrModalItem.categoryId]?.name : undefined}
-        modelName={qrModalItem ? modelMap[qrModalItem.modelId]?.name : undefined}
-        stationName={user.stationName || ''}
-        onClose={() => setQrModalItem(null)}
-      />
+      {qrModalItem && (
+        <Suspense fallback={null}>
+          <QRCodeModal
+            equipment={qrModalItem}
+            categoryName={categoryMap[qrModalItem.categoryId]?.name}
+            modelName={modelMap[qrModalItem.modelId]?.name}
+            stationName={user.stationName || ''}
+            onClose={() => setQrModalItem(null)}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}
@@ -2199,32 +2311,46 @@ export default function App() {
         onCancel={() => setNewlyCreatedModelPrompt(null)}
       />
 
-      {canManageStation && (
-        <SettingsModal
-          open={showSettingsModal}
-          user={user}
-          stationSettings={stationSettings}
-          locationUsageCounts={inventory.reduce<Record<string, number>>((acc, item) => {
-            if (item.locationId) {
-              acc[item.locationId] = (acc[item.locationId] ?? 0) + 1;
-            }
-            return acc;
-          }, {})}
-          onSave={handleSaveSettings}
-          onClose={() => setShowSettingsModal(false)}
-        />
+      {canManageStation && showSettingsModal && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={showSettingsModal}
+            user={user}
+            stationSettings={stationSettings}
+            locationUsageCounts={inventory.reduce<Record<string, number>>((acc, item) => {
+              if (item.locationId) {
+                acc[item.locationId] = (acc[item.locationId] ?? 0) + 1;
+              }
+              return acc;
+            }, {})}
+            onSave={handleSaveSettings}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        </Suspense>
       )}
 
-      {canEditEquipment && (
-        <BulkCheckModal
-          open={showBulkCheckModal && canBulkCheck}
-          items={selectedInventoryItems}
-          categoryMap={categoryMap}
-          modelMap={modelMap}
-          defaultPerformer={user.name}
-          onSubmit={handleBulkCheckSubmit}
-          onClose={() => setShowBulkCheckModal(false)}
-        />
+      {showChangePasswordModal && (
+        <Suspense fallback={null}>
+          <ChangePasswordModal
+            open={showChangePasswordModal}
+            onSubmit={handleChangePassword}
+            onClose={() => setShowChangePasswordModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {canEditEquipment && showBulkCheckModal && canBulkCheck && (
+        <Suspense fallback={null}>
+          <BulkCheckModal
+            open={showBulkCheckModal && canBulkCheck}
+            items={selectedInventoryItems}
+            categoryMap={categoryMap}
+            modelMap={modelMap}
+            defaultPerformer={user.name}
+            onSubmit={handleBulkCheckSubmit}
+            onClose={() => setShowBulkCheckModal(false)}
+          />
+        </Suspense>
       )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
