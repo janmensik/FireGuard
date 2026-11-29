@@ -47,11 +47,13 @@ import {
 } from './services/googleAuth';
 import {
   STATUS_PRIORITY,
+  canChangeEquipmentCodeRole,
   canEditEquipmentRole,
   canManageStationRole,
   computeEquipmentStatus,
   diagnoseEquipmentId,
   exportInventoryToCsv,
+  extractEquipmentIdFromUrl,
   formatCzechDate,
   formatIntervalDays,
   formatRelativeDue,
@@ -151,10 +153,23 @@ export default function App() {
     const t = params.get('invite');
     return t && t.trim() ? t.trim() : null;
   });
+  const [dataLoaded, setDataLoaded] = useState(false);
   const [pendingDeepLinkId, setPendingDeepLinkId] = useState<string | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const rawId = params.get('id')?.trim().toUpperCase();
-    return rawId && isValidEquipmentId(rawId) ? rawId : null;
+    const fromUrl = extractEquipmentIdFromUrl(window.location.pathname, window.location.search);
+    if (fromUrl) {
+      try {
+        window.sessionStorage.setItem('fireguard_pending_item_id', fromUrl);
+      } catch {
+        // Ignore storage restrictions
+      }
+      return fromUrl;
+    }
+    try {
+      const fromStorage = window.sessionStorage.getItem('fireguard_pending_item_id')?.trim().toUpperCase();
+      return fromStorage && isValidEquipmentId(fromStorage) ? fromStorage : null;
+    } catch {
+      return null;
+    }
   });
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -171,13 +186,13 @@ export default function App() {
   const isAdmin = user?.role === 'admin';
   const canManageStation = canManageStationRole(user?.role);
   const canEditEquipment = canEditEquipmentRole(user?.role);
+  const canChangeEquipmentCode = canChangeEquipmentCodeRole(user?.role);
 
-  // Strip sensitive/ephemeral query parameters (?invite= / ?id=) from URL bar immediately on load
+  // Strip sensitive ?invite= token from URL bar immediately on load (preserve /item/:id deep link)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.has('invite') || params.has('id')) {
+    if (params.has('invite')) {
       params.delete('invite');
-      params.delete('id');
       const nextSearch = params.toString();
       window.history.replaceState(
         {},
@@ -237,6 +252,7 @@ export default function App() {
       setLogs(data.logs);
       setPendingInvitationsForUser(data.pendingInvitationsForUser ?? []);
       setDataError(null);
+      setDataLoaded(true);
     },
     []
   );
@@ -272,6 +288,7 @@ export default function App() {
           setInventory([]);
           setLogs([]);
           setPendingInvitationsForUser([]);
+          setDataLoaded(false);
         }
         setInitializing(false);
         return;
@@ -400,6 +417,7 @@ export default function App() {
     setInventory([]);
     setLogs([]);
     setPendingInvitationsForUser([]);
+    setDataLoaded(false);
     setSelectedItem(null);
     setQrModalItem(null);
     setShowSettingsModal(false);
@@ -625,6 +643,7 @@ export default function App() {
   };
 
   const openEditView = (item: Equipment) => {
+    if (!canEditEquipment) return;
     setSelectedItem(item);
     setReturnView('inventory');
     setView('edit');
@@ -637,6 +656,7 @@ export default function App() {
   };
 
   const openAddView = (initialId?: string) => {
+    if (!canEditEquipment) return;
     setPrefillAddId(initialId);
     setSelectedItem(null);
     setDuplicateSource(null);
@@ -644,6 +664,7 @@ export default function App() {
   };
 
   const openDuplicateView = (item: Equipment) => {
+    if (!canEditEquipment) return;
     setPrefillAddId(undefined);
     setSelectedItem(null);
     setDuplicateSource(item);
@@ -680,6 +701,7 @@ export default function App() {
   };
 
   const handleAddEquipment = async (data: EquipmentFormData) => {
+    if (!canEditEquipment) return;
     try {
       const { modelId, createdModel } = await resolveOrCreateGlobalModel(data);
       const now = new Date();
@@ -728,7 +750,7 @@ export default function App() {
   };
 
   const handleUpdateEquipment = async (data: EquipmentFormData) => {
-    if (!selectedItem) return;
+    if (!selectedItem || !canEditEquipment) return;
 
     try {
       const { modelId, createdModel } = await resolveOrCreateGlobalModel(data);
@@ -764,6 +786,13 @@ export default function App() {
 
       const idWasRenamed = selectedItem.id !== updatedItem.id;
       if (idWasRenamed) {
+        if (!canChangeEquipmentCode) {
+          pushToast(
+            'error',
+            'Změnu kódu (QR štítku) existujícího vybavení může provést pouze Technik nebo Admin.'
+          );
+          return;
+        }
         await apiService.renameEquipment(selectedItem.id, updatedItem);
       } else {
         await apiService.saveEquipment(updatedItem);
@@ -815,7 +844,7 @@ export default function App() {
   };
 
   const handleConfirmDelete = async () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || !canEditEquipment) return;
     const itemToDelete = pendingDelete;
     setPendingDelete(null);
 
@@ -918,23 +947,43 @@ export default function App() {
     [inventory, canEditEquipment, pushToast]
   );
 
-  // Resolve QR deep-link (/?id=XXXXXX) once authenticated, onboarded, and inventory is loaded
+  // Resolve QR deep-link (/item/XXXXXX or /?id=XXXXXX) once authenticated, onboarded, and data is loaded
   useEffect(() => {
-    if (!pendingDeepLinkId || !user?.stationId) return;
+    if (!pendingDeepLinkId || !user?.stationId || !dataLoaded) return;
     if (!stationSettings.onboardingCompleted && canManageStation) return;
-    if (inventory.length === 0) return;
 
     const targetId = pendingDeepLinkId;
     setPendingDeepLinkId(null);
+    try {
+      window.sessionStorage.removeItem('fireguard_pending_item_id');
+    } catch {
+      // Ignore storage restrictions
+    }
     handleScan(targetId);
   }, [
     pendingDeepLinkId,
     user?.stationId,
+    dataLoaded,
     stationSettings.onboardingCompleted,
     canManageStation,
-    inventory.length,
     handleScan,
   ]);
+
+  // Keep browser URL synchronized with /item/<ID> while viewing an item's detail & Kontrola screen
+  useEffect(() => {
+    if (!user?.stationId) return;
+    if (view === 'check' && selectedItem) {
+      const targetPath = `/item/${encodeURIComponent(selectedItem.id)}`;
+      if (window.location.pathname !== targetPath || window.location.search) {
+        window.history.replaceState({}, '', targetPath);
+      }
+    } else if (
+      !pendingDeepLinkId &&
+      (window.location.pathname.startsWith('/item/') || window.location.search.includes('id='))
+    ) {
+      window.history.replaceState({}, '', '/');
+    }
+  }, [user?.stationId, view, selectedItem, pendingDeepLinkId]);
 
   const handleExportCsv = () => {
     if (filteredInventory.length === 0) {
@@ -971,6 +1020,7 @@ export default function App() {
         externalError={authError}
         inviteToken={inviteToken}
         invitePreview={invitePreview}
+        pendingItemId={pendingDeepLinkId}
       />
     );
   }
@@ -1760,7 +1810,9 @@ export default function App() {
                   </p>
                   <p className="mt-1 text-sm text-slate-500">
                     {inventory.length === 0
-                      ? 'Začněte přidáním první položky do evidence stanice.'
+                      ? canEditEquipment
+                        ? 'Začněte přidáním první položky do evidence stanice.'
+                        : 'Stanice zatím nemá evidované žádné vybavení. Přidat jej může Správce, Technik nebo Admin.'
                       : 'Zkuste zrušit aktivní filtry nebo upravit vyhledávací dotaz.'}
                   </p>
                   <div className="mt-5 flex items-center justify-center gap-2.5">
@@ -2040,6 +2092,7 @@ export default function App() {
               stationLocations={stationSettings.locations}
               isAdmin={isAdmin}
               canManageLocations={canManageStation}
+              canChangeCode={canChangeEquipmentCode}
               onSubmit={handleAddEquipment}
               onCancel={() => {
                 setPrefillAddId(undefined);
@@ -2062,6 +2115,7 @@ export default function App() {
               stationLocations={stationSettings.locations}
               isAdmin={isAdmin}
               canManageLocations={canManageStation}
+              canChangeCode={canChangeEquipmentCode}
               onSubmit={handleUpdateEquipment}
               onCancel={() => {
                 setSelectedItem(null);
@@ -2074,7 +2128,7 @@ export default function App() {
             />
           )}
 
-          {/* CHECK VIEW */}
+          {/* CHECK VIEW (Detail položky a záznam kontroly — direct QR link landing view) */}
           {view === 'check' && selectedItem && (
             <CheckForm
               equipment={selectedItem}
@@ -2086,6 +2140,8 @@ export default function App() {
                 setSelectedItem(null);
                 setView(returnView);
               }}
+              onOpenHistory={() => openHistoryView(selectedItem)}
+              onEdit={canEditEquipment ? () => openEditView(selectedItem) : undefined}
             />
           )}
 
@@ -2263,7 +2319,7 @@ export default function App() {
       )}
 
       <ConfirmDialog
-        open={Boolean(pendingDelete)}
+        open={Boolean(pendingDelete) && canEditEquipment}
         title="Odstranit vybavení?"
         description={
           pendingDelete
@@ -2278,7 +2334,7 @@ export default function App() {
       />
 
       <ConfirmDialog
-        open={Boolean(unknownScannedId)}
+        open={Boolean(unknownScannedId) && canEditEquipment}
         title="Vybavení nebylo nalezeno"
         description={
           unknownScannedId

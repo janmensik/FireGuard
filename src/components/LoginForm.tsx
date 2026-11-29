@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, Flame, MailCheck, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Flame, MailCheck, QrCode, ShieldCheck } from 'lucide-react';
 import { InvitePreview } from '../types';
 import { getRoleLabel } from '../utils';
 
@@ -16,6 +16,7 @@ interface LoginFormProps {
   externalError?: string | null;
   inviteToken?: string | null;
   invitePreview?: InvitePreview | null;
+  pendingItemId?: string | null;
 }
 
 const LoginForm: React.FC<LoginFormProps> = ({
@@ -26,6 +27,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
   externalError,
   inviteToken,
   invitePreview,
+  pendingItemId,
 }) => {
   const [mode, setMode] = useState<'login' | 'register'>(
     invitePreview?.valid ? 'register' : 'login'
@@ -143,7 +145,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
             <div className="flex items-start gap-3 text-xs leading-relaxed text-slate-300">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
               <span>
-                Správce stanice vede tým a umístění, Technik upravuje vybavení i vlastní kontroly a Uživatel provádí jednotlivé revize.
+                Správce stanice vede tým a umístění, Technik upravuje vybavení i vlastní kontroly a Člen jednotky zapisuje pravidelné kontroly a údržbu.
               </span>
             </div>
           </div>
@@ -179,6 +181,22 @@ const LoginForm: React.FC<LoginFormProps> = ({
                   ) : (
                     <span>{invitePreview.reason || 'Pozvánka není platná.'}</span>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* QR Deep-Link Banner */}
+            {pendingItemId && !inviteToken && (
+              <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-700">
+                <QrCode className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Načtený QR odkaz položky{' '}
+                    <span className="font-mono">{pendingItemId}</span>
+                  </div>
+                  <div className="mt-0.5 text-slate-600">
+                    Po přihlášení se ihned otevře detail vybavení pro zapsání kontroly.
+                  </div>
                 </div>
               </div>
             )}

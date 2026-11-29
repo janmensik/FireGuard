@@ -9,6 +9,7 @@ import { pool } from './src/db/index.ts';
 import {
   requireAdmin,
   requireAuth,
+  requireEquipmentCodeChange,
   requireManager,
   requireSpecialist,
   requireStation,
@@ -655,7 +656,7 @@ async function startServer() {
   app.put(
     '/api/inventory/:oldId/rename',
     requireAuth,
-    requireSpecialist,
+    requireEquipmentCodeChange,
     validateBody(equipmentBodySchema),
     asyncHandler(async (req, res) => {
       const newItem = req.body as Equipment;

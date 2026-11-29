@@ -58,7 +58,7 @@ The application is designed around a **shared read-only global catalog** of equi
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| Frontend UI | React 19, TypeScript 5.8, Vite 6 (`React.lazy` + `manualChunks`) | Single-page application with code-split views/modals and QR deep-linking (`/?id=`) |
+| Frontend UI | React 19, TypeScript 5.8, Vite 6 (`React.lazy` + `manualChunks`) | Single-page application with code-split views/modals and QR deep-linking (`/item/<ID>` & legacy `/?id=`) |
 | Styling | Tailwind CSS 4 (`@tailwindcss/vite`), Lucide React | Responsive desktop sidebar + mobile bottom-tab navigation, print-ready QR label sheets |
 | QR & Dates | `html5-qrcode`, `qrcode.react`, `date-fns` | Camera QR scanning, deep-link QR label rendering, Czech date/due-interval math |
 | Backend Server | Node.js 22 (native ESM `.ts`), Express 4, `helmet`, `compression`, `express-rate-limit`, `zod` | Single-process full-stack server hosting `/api/*`, `/healthz`, and compressed/cached SPA assets |
@@ -104,11 +104,12 @@ FireGuard supports two equal authentication paths backed by the same `users` tab
 
 All permissions are enforced server-side in Express middleware and mirrored in UI visibility:
 
-| Capability | `user` (Uživatel) | `specialist` (Technik) | `manager` (Správce) | `admin` (Admin) |
+| Capability | `user` (Člen jednotky) | `specialist` (Technik) | `manager` (Správce) | `admin` (Admin) |
 | --- | :---: | :---: | :---: | :---: |
 | View station dashboard, inventory, schedules, logs, QR labels | Yes | Yes | Yes | Yes |
-| Record **individual** equipment check (`POST /api/inventory/:id/check`) | Yes | Yes | Yes | Yes |
-| Add, edit, copy, rename, or delete station equipment | No | Yes | Yes | Yes |
+| Record **individual** equipment check/maintenance (`POST /api/inventory/:id/check`) | Yes | Yes | Yes | Yes |
+| Add, edit, copy, or delete station equipment | No | Yes | Yes | Yes |
+| Change existing item's 6-char code / QR ID (`PUT /api/inventory/:oldId/rename`) | No | Yes (with warnings) | No | Yes (with warnings) |
 | Customize per-item periodic checks (`customChecks`) | No | Yes | Yes | Yes |
 | Perform **bulk** equipment checks (`POST /api/checks/bulk`) | No | Yes | Yes | Yes |
 | Edit station settings, warning days, and Places / prefixes | No | No | Yes | Yes |
@@ -141,27 +142,28 @@ All newly generated and renamed equipment IDs follow a human-proof, typo-detecti
 ┌────────┬───────────────┬──────────┐
 │ P1  P2 │  R1   R2   R3 │    K     │
 └────────┴───────────────┴──────────┘
-  Place    3 semi-random    ISO/IEC 7064
-  Prefix   safe characters  Mod 27,26
-  (2 chr)  (17,576 / Place) Check Char
+  Place    3 semi-random    Weighted
+  Prefix   safe characters  Mod 25
+  (2 chr)  (15,625 / Place) Check Char
 ```
 
-1. **Ultra-Strict 26-Character Safe Alphabet**:
-   - Permitted characters (26): `234679ACDEFGHJKMNPQRTVWXYZ` (6 digits + 20 uppercase letters).
-   - Permanently omitted lookalikes (10): `0`, `O`, `1`, `I`, `L`, `U`, `5`, `S`, `8`, `B`.
+1. **Ultra-Strict 25-Character Safe Alphabet**:
+   - Permitted characters (25): `34679ACDEFGHJKLMNPQRTVWXY` (5 digits + 20 uppercase letters, including `L`).
+   - Permanently omitted lookalikes / undesirable chars (11): `0`, `O`, `1`, `I`, `2`, `Z`, `5`, `S`, `8`, `B`, `U`.
 2. **2-Character Place Prefix (`P1 P2`)**:
-   - Every Place in `station_locations` owns a unique 2-character prefix (`code_prefix`) drawn from the same 26-character safe alphabet.
-   - Smart Czech diacritic-stripping auto-suggestion derives readable prefixes (e.g., `CAS 30R` → `CA`, `DA (Dopravní automobil)` → `DA`, `Člun` → `CN`, `Stanice · Garáž` → `GA`, `Stanice · Sklad` → `KA`, `Technický přívěs` → `TP`), and Managers can customize them in Station Settings or Onboarding.
+   - Every Place in `station_locations` owns a unique 2-character prefix (`code_prefix`) drawn from the same 25-character safe alphabet ($25^2 = 625$ unique Places per station).
+   - Smart Czech diacritic-stripping auto-suggestion derives readable prefixes (e.g., `CAS 30R` → `CA`, `DA (Dopravní automobil)` → `DA`, `Člun` → `CL`, `Stanice · Garáž` → `GA`, `Stanice · Sklad` → `KL`, `Technický přívěs` → `TP`), and Managers can customize them in Station Settings or Onboarding.
    - When adding or copying an item, selecting or changing its Place automatically updates the generated code prefix (unless manually edited).
 3. **Semi-Random Body (`R1 R2 R3`)**:
-   - 3 randomly selected safe characters yield $26^3 = 17,576$ unique items per Place.
-   - Rejects identical triplets (e.g., `AAA`) and direct ascending/descending runs (e.g., `234`, `CDE`) so neighboring items are never sequential ("in direct line").
-4. **ISO/IEC 7064 Mod 27,26 Check Character (`K`)**:
-   - Computed over the 5-character payload `P1 P2 R1 R2 R3` using the 26-symbol alphabet (`M = 26`, `M + 1 = 27`).
-   - Detects **100% of single-character substitutions** and **>99.6% of adjacent character transpositions**.
-5. **Legacy Compatibility & Moving Places**:
+   - 3 randomly selected safe characters yield $25^3 = 15,625$ unique items per Place (15,554 excluding trivial runs; $25^5 = 9,765,625$ total codes across all Places).
+   - Rejects identical triplets (e.g., `AAA`) and direct ascending/descending runs (e.g., `346`, `CDE`) so neighboring items are never sequential ("in direct line").
+4. **Weighted Mod 25 (Radix 2) Check Character (`K`)**:
+   - Computed over the 5-character payload `P1 P2 R1 R2 R3` over the 25-symbol alphabet (`M = 25`) so that $\sum_{i=0}^{5} 2^{5-i} v_i \equiv 0 \pmod{25}$.
+   - Because $\gcd(2, 25) = 1$, $\gcd(2 - 1, 25) = 1$, $\gcd(2^2 - 1, 25) = 1$, and $\gcd(2^3 - 1, 25) = 1$, it mathematically guarantees **100% detection of all single-character substitutions, adjacent transpositions, jump-2, and jump-3 transpositions**.
+5. **Legacy Compatibility, Locked Codes & Moving Places**:
    - Existing legacy equipment codes remain valid, searchable, scannable, and editable untouched.
-   - When editing an existing item and changing its Place to one with a different prefix, the original code stays unchanged by default while an inline prompt offers a one-click regeneration for the new Place (plus undo before saving). Saving a renamed ID executes `PUT /api/inventory/:oldId/rename`, cascading the new ID to all past `maintenance_logs` automatically.
+   - Because each 6-character code is printed on a physical QR sticker attached to the equipment, **existing item codes are locked by default** in the edit form. Only **`admin`** and **`specialist` (Technik)** can unlock and change an existing code (`requireEquipmentCodeChange` on `PUT /api/inventory/:oldId/rename`), and doing so requires two explicit QR-invalidation warning confirmations (once to unlock the field and once before saving).
+   - When editing an existing item and changing its Place to one with a different prefix, the original code stays unchanged by default. Admins and Techniks see an optional prompt to unlock and generate a new Place-prefixed code (with the QR sticker warning); Managers see an informational note that the existing code stays preserved. Saving a renamed ID executes `PUT /api/inventory/:oldId/rename`, cascading the new ID to all past `maintenance_logs` automatically.
 6. **Typo Detection on Lookup**:
    - In `Scanner` manual lookup (and camera scan), the app checks existing station inventory first (preserving legacy codes). If an entered 6-character code is not found and contains excluded lookalikes or fails the check character, the UI flags it immediately as a likely typo rather than prompting creation of a bogus new item.
 
@@ -220,7 +222,7 @@ equipment_categories (1) ──┬── (N) global_models (1) ── (N) equipm
 | `id` | `text` | PK |
 | `station_id` | `text` | NOT NULL FK → `stations.id` (`ON DELETE CASCADE`) |
 | `name` | `text` | NOT NULL — Place/vehicle name (e.g., `CAS 30R`, `Člun`) |
-| `code_prefix` | `text` | NOT NULL DEFAULT `''` — Unique 2-char safe prefix per station (e.g., `CA`, `CN`) |
+| `code_prefix` | `text` | NOT NULL DEFAULT `''` — Unique 2-char safe prefix per station (e.g., `CA`, `CL`) |
 | `sort_order` | `integer` | NOT NULL DEFAULT `0` |
 | `created_at` / `updated_at` | `timestamp` | NOT NULL DEFAULT `now()` |
 
@@ -373,7 +375,7 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 | --- | --- | --- | --- |
 | `GET` | `/api/inventory` | `requireAuth, requireStation` | List all equipment belonging to the user's station |
 | `PUT` | `/api/inventory/:id` | `requireAuth, requireSpecialist` | Create new equipment (enforces structured 6-char code) or update existing equipment (preserves legacy codes) |
-| `PUT` | `/api/inventory/:oldId/rename` | `requireAuth, requireSpecialist` | Update equipment and rename its 6-character ID (enforces structured format, cascades to `maintenance_logs`) |
+| `PUT` | `/api/inventory/:oldId/rename` | `requireAuth, requireEquipmentCodeChange` | Update equipment and rename its 6-character ID (`admin` or `specialist` only; enforces structured format, cascades to `maintenance_logs`) |
 | `DELETE` | `/api/inventory/:id` | `requireAuth, requireSpecialist` | Delete equipment and cascade-delete its logs |
 | `POST` | `/api/inventory/:id/check` | `requireAuth, requireStation` | Atomically record an individual inspection and update equipment timestamps/status (accessible to `user` role) |
 | `GET` | `/api/logs` | `requireAuth, requireStation` | List station maintenance logs (optional `?equipmentId=`) |
@@ -390,7 +392,7 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 - **Schema Validation & Server-Side IDs**: All write endpoints validate request bodies with Zod (`src/server/schemas.ts`), cap array lengths (e.g., 500 IDs on bulk checks, 200 categories on CSV import), and always generate `maintenance_logs.id` server-side via `crypto.randomUUID()`.
 - **Strict Tenant Scoping & Anti-Enumeration**: Every inventory, location, team, invitation, and log query filters by `req.dbUser.stationId` on the server; cross-station equipment ID collisions return a generic conflict message without revealing another station's existence; `?invite=` and `?id=` URL parameters are stripped from the browser address bar immediately on load.
 - **Parameterized Queries & Email Safety**: 100% of SQL queries go through Drizzle ORM bindings; invitation emails HTML-escape all dynamic fields and sanitize the `Host` header fallback when `APP_URL` is unset.
-- **Server-Side Code Integrity**: New and renamed 6-character equipment IDs are validated server-side against the 26-character safe alphabet and ISO 7064 Mod 27,26 check character, and verified unique before commit.
+- **Server-Side Code Integrity**: New and renamed 6-character equipment IDs are validated server-side against the 25-character safe alphabet and weighted Mod 25 check character, and verified unique before commit.
 
 ---
 
@@ -425,7 +427,7 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 - `src/middleware/auth.ts` — Dual Bearer token verification (`fg1.*` HMAC w/ `tokenVersion` check & verified-email Firebase ID token) + RBAC middleware guards.
 - `src/lib/authCrypto.ts` — Async `scrypt` (`N=32768`) password hashing with legacy compatibility & rehash detection, HMAC session signing/verification, random token generators.
 - `src/services/mailer.ts` — Nodemailer SMTP transport and `mailto:` fallback builder.
-- `src/utils.ts` — Shared 6-character equipment code engine (26-char safe alphabet, Place prefix suggestion, ISO 7064 Mod 27,26 check character, diagnostics, QR URL parser), status computation, Czech formatting, CSV export.
+- `src/utils.ts` — Shared 6-character equipment code engine (25-char safe alphabet, Place prefix suggestion, weighted Mod 25 check character, diagnostics, QR URL parser), status computation, Czech formatting, CSV export.
 - `src/data/performerRoles.ts` — Lightweight client-side performer role autocomplete list (keeping the 42 KB `src/data/jsdhoDefaults.ts` seed rules server-only).
 - `src/services/googleAuth.ts` — Firebase Google OAuth popup + in-memory password session token store.
 - `src/services/api.ts` — Typed frontend HTTP client.

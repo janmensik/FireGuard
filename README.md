@@ -16,9 +16,9 @@
   - **Specialist (`Technik`)**: Adds/edits/copies/deletes station equipment, customizes per-item periodic checks, and records individual or bulk inspections.
   - **User (`Uživatel`)**: Views station inventory and check schedules and records individual inspections.
 - **Structured 6-Character Equipment Codes & QR Labels**:
-  - Uses an ultra-strict 26-character alphabet omitting lookalikes (`0, O, 1, I, L, U, 5, S, 8, B`).
-  - Starts with a customizable 2-character Place prefix (e.g., `CA` for CAS 30R, `DA` for Dopravní automobil, `CN` for Člun) followed by 3 semi-random characters and an **ISO/IEC 7064 Mod 27,26** check character for instant typo detection.
-  - Built-in camera QR scanner, manual lookup with typo diagnostics, deep-link QR labels (`/?id=XXXXXX` for native phone cameras), printable QR label sheets, and CSV export.
+  - Uses an ultra-strict 25-character alphabet allowing `L` and omitting lookalikes/undesirable characters (`0, O, 1, I, 2, Z, 5, S, 8, B, U`).
+  - Starts with a customizable 2-character Place prefix (e.g., `CA` for CAS 30R, `DA` for Dopravní automobil, `CL` for Člun) followed by 3 semi-random characters and a **weighted Mod 25** check character for 100% single-character and adjacent/jump-swap typo detection.
+  - Built-in camera QR scanner, manual lookup with typo diagnostics, canonical deep-link QR labels (`/item/XXXXXX` opening directly into the item's inspection view), printable QR label sheets, and CSV export.
 - **PostgreSQL-Only Persistence**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency (Firebase is used strictly for optional Google OAuth sign-in).
 
 ---

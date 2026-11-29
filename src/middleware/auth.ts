@@ -142,3 +142,21 @@ export const requireSpecialist = (req: AuthRequest, res: Response, next: NextFun
   }
   next();
 };
+
+export const requireEquipmentCodeChange = (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  if (
+    !req.dbUser ||
+    !req.dbUser.stationId ||
+    (req.dbUser.role !== 'admin' && req.dbUser.role !== 'specialist')
+  ) {
+    res.status(403).json({
+      error: 'Změnu kódu (QR štítku) existujícího vybavení může provést pouze Technik nebo Admin.',
+    });
+    return;
+  }
+  next();
+};

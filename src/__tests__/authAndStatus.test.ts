@@ -8,8 +8,19 @@ import {
   verifyPassword,
   verifySessionToken,
 } from '../lib/authCrypto.ts';
-import { computeEquipmentStatus } from '../utils.ts';
-import type { Equipment } from '../types.ts';
+import {
+  canChangeEquipmentCodeRole,
+  canEditEquipmentRole,
+  canManageStationRole,
+  computeEquipmentStatus,
+  getRoleLabel,
+} from '../utils.ts';
+import {
+  requireEquipmentCodeChange,
+  requireSpecialist,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import type { Equipment, UserRole } from '../types.ts';
 
 describe('Auth crypto primitives', () => {
   it('hashes and verifies passwords with async scrypt N=32768', async () => {
@@ -100,5 +111,70 @@ describe('Equipment status calculation', () => {
         3
       )
     ).toBe('Out of Service');
+  });
+});
+
+describe('RBAC permissions and middleware', () => {
+  function runMiddleware(
+    mw: (req: AuthRequest, res: any, next: () => void) => void,
+    role: UserRole,
+    stationId: string | null = 'station-01'
+  ): { allowed: boolean; status?: number } {
+    let allowed = false;
+    let status: number | undefined;
+    const req = {
+      dbUser: { uid: 'u-1', role, stationId },
+    } as unknown as AuthRequest;
+    const res = {
+      status(code: number) {
+        status = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+    };
+    mw(req, res, () => {
+      allowed = true;
+    });
+    return { allowed, status };
+  }
+
+  it('prevents user (Člen jednotky) from adding, editing, deleting, or renaming equipment', () => {
+    expect(getRoleLabel('user')).toBe('Člen jednotky');
+    expect(canEditEquipmentRole('user')).toBe(false);
+    expect(canChangeEquipmentCodeRole('user')).toBe(false);
+    expect(canManageStationRole('user')).toBe(false);
+
+    expect(runMiddleware(requireSpecialist, 'user')).toEqual({ allowed: false, status: 403 });
+    expect(runMiddleware(requireEquipmentCodeChange, 'user')).toEqual({
+      allowed: false,
+      status: 403,
+    });
+  });
+
+  it('restricts existing item code/QR changes strictly to Admin and Technik (specialist)', () => {
+    expect(canEditEquipmentRole('manager')).toBe(true);
+    expect(canChangeEquipmentCodeRole('manager')).toBe(false);
+    expect(canChangeEquipmentCodeRole('specialist')).toBe(true);
+    expect(canChangeEquipmentCodeRole('admin')).toBe(true);
+
+    expect(runMiddleware(requireEquipmentCodeChange, 'manager')).toEqual({
+      allowed: false,
+      status: 403,
+    });
+    expect(runMiddleware(requireEquipmentCodeChange, 'specialist')).toEqual({
+      allowed: true,
+      status: undefined,
+    });
+    expect(runMiddleware(requireEquipmentCodeChange, 'admin')).toEqual({
+      allowed: true,
+      status: undefined,
+    });
+    // Without station membership, even admin/specialist cannot mutate station inventory
+    expect(runMiddleware(requireEquipmentCodeChange, 'specialist', null)).toEqual({
+      allowed: false,
+      status: 403,
+    });
   });
 });

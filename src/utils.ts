@@ -21,21 +21,21 @@ export function getRoleLabel(role: UserRole | string): string {
       return 'Technik';
     case 'user':
     default:
-      return 'Uživatel';
+      return 'Člen jednotky';
   }
 }
 
 export function getRoleDescription(role: UserRole | string): string {
   switch (role) {
     case 'admin':
-      return 'Globální katalog, všichni uživatelé a plná správa stanice';
+      return 'Globální katalog, všichni uživatelé, správa stanice a změna kódů QR';
     case 'manager':
-      return 'Správa stanice, umístění, členů týmu a vybavení';
+      return 'Správa stanice, umístění, členů týmu a vybavení (bez změny kódů QR)';
     case 'specialist':
-      return 'Úprava vybavení stanice, vlastních kontrol a hromadné kontroly';
+      return 'Úprava vybavení stanice, změna kódů QR, vlastní a hromadné kontroly';
     case 'user':
     default:
-      return 'Prohlížení inventáře a zapisování jednotlivých kontrol';
+      return 'Pouze prohlížení inventáře a zapisování periodických kontrol a údržby';
   }
 }
 
@@ -47,6 +47,10 @@ export function canEditEquipmentRole(role?: UserRole | null): boolean {
   return role === 'admin' || role === 'manager' || role === 'specialist';
 }
 
+export function canChangeEquipmentCodeRole(role?: UserRole | null): boolean {
+  return role === 'admin' || role === 'specialist';
+}
+
 export const STATUS_PRIORITY: Record<EquipmentStatus, number> = {
   Overdue: 0,
   'Needs Repair': 1,
@@ -56,15 +60,15 @@ export const STATUS_PRIORITY: Record<EquipmentStatus, number> = {
 };
 
 /**
- * Ultra-strict 26-character safe alphabet for newly generated 6-character equipment codes
+ * Ultra-strict 25-character safe alphabet for newly generated 6-character equipment codes
  * and 2-character Place prefixes.
- * Excludes all 10 visually ambiguous characters: 0, O, 1, I, L, U, 5, S, 8, B.
+ * Excludes 11 visually ambiguous / undesirable characters: 0, O, 1, I, 2, Z, 5, S, 8, B, U.
  */
-export const EQUIPMENT_CODE_ALPHABET = '234679ACDEFGHJKMNPQRTVWXYZ';
-export const EXCLUDED_CODE_CHARS = ['0', 'O', '1', 'I', 'L', 'U', '5', 'S', '8', 'B'] as const;
+export const EQUIPMENT_CODE_ALPHABET = '34679ACDEFGHJKLMNPQRTVWXY';
+export const EXCLUDED_CODE_CHARS = ['0', 'O', '1', 'I', '2', 'Z', '5', 'S', '8', 'B', 'U'] as const;
 
 const SAFE_CHAR_SET = new Set(EQUIPMENT_CODE_ALPHABET.split(''));
-const SAFE_DIGITS = ['2', '3', '4', '6', '7', '9'];
+const SAFE_DIGITS = ['3', '4', '6', '7', '9'];
 
 export function isSafeCodeChar(ch: string): boolean {
   return ch.length === 1 && SAFE_CHAR_SET.has(ch.toUpperCase());
@@ -101,7 +105,7 @@ export function isValidPlacePrefix(prefix: string | null | undefined): boolean {
 
 /**
  * Derives a human-intuitive, unique 2-character Place prefix strictly from the
- * 26-character safe alphabet (stripping diacritics and skipping excluded lookalikes).
+ * 25-character safe alphabet (stripping diacritics and skipping excluded lookalikes).
  */
 export function suggestPlacePrefix(name: string, usedPrefixes: Iterable<string> = []): string {
   const used = new Set(Array.from(usedPrefixes, (p) => p.trim().toUpperCase()).filter(Boolean));
@@ -131,7 +135,7 @@ export function suggestPlacePrefix(name: string, usedPrefixes: Iterable<string> 
     }
   }
 
-  // Short vehicle/unit acronyms or short words (e.g., CAS, DA, Člun -> CN)
+  // Short vehicle/unit acronyms or short words (e.g., CAS, DA, Člun -> CL)
   if (tokens.length >= 1) {
     const firstSafe = safeOf(tokens[0]);
     if (tokens[0].length <= 4 && firstSafe.length >= 2) {
@@ -157,7 +161,7 @@ export function suggestPlacePrefix(name: string, usedPrefixes: Iterable<string> 
     }
   }
 
-  // First safe char + safe digit (e.g., C2, C3...)
+  // First safe char + safe digit (e.g., C3, C4...)
   if (allSafe.length >= 1) {
     for (const d of SAFE_DIGITS) {
       pushCandidate(`${allSafe[0]}${d}`);
@@ -169,7 +173,7 @@ export function suggestPlacePrefix(name: string, usedPrefixes: Iterable<string> 
   }
 
   // Guaranteed deterministic fallback across safe letters + digits
-  const letters = EQUIPMENT_CODE_ALPHABET.slice(6); // A..Z safe letters
+  const letters = EQUIPMENT_CODE_ALPHABET.slice(SAFE_DIGITS.length); // A..Y safe letters
   for (const a of letters) {
     for (const b of EQUIPMENT_CODE_ALPHABET) {
       const pair = `${a}${b}`;
@@ -181,33 +185,32 @@ export function suggestPlacePrefix(name: string, usedPrefixes: Iterable<string> 
 }
 
 /**
- * ISO/IEC 7064 Mod 27,26 check character over the 26-character safe alphabet.
- * Computes 1 check symbol from a 5-character payload (P1 P2 R1 R2 R3).
- * Guarantees 100% detection of single-character typos and >99.6% of adjacent swaps.
+ * Weighted polynomial Mod 25 (radix 2) check character over the 25-character safe alphabet.
+ * Computes 1 check symbol from a 5-character payload (P1 P2 R1 R2 R3) such that
+ * sum(2^(5-i) * v_i) ≡ 0 (mod 25). Because gcd(2, 25) = 1, gcd(2 - 1, 25) = 1,
+ * gcd(2^2 - 1, 25) = 1, and gcd(2^3 - 1, 25) = 1, this mathematically guarantees
+ * 100% detection of ALL single-character typos, adjacent swaps, jump-2, and jump-3 swaps.
  */
 export function computeEquipmentCheckChar(fiveCharBase: string): string {
   const upper = fiveCharBase.toUpperCase();
   if (upper.length !== 5) return '';
-  const M = EQUIPMENT_CODE_ALPHABET.length; // 26
-  const M_PLUS_1 = M + 1; // 27
-  let p = M;
+  const M = EQUIPMENT_CODE_ALPHABET.length; // 25
+  let acc = 0;
   for (let i = 0; i < 5; i++) {
     const val = EQUIPMENT_CODE_ALPHABET.indexOf(upper[i]);
     if (val < 0) return '';
-    let s = (p + val) % M;
-    if (s === 0) s = M;
-    p = (s * 2) % M_PLUS_1;
+    acc = (acc * 2 + val) % M;
   }
-  const checkVal = (M_PLUS_1 - p) % M;
+  const checkVal = (M - ((acc * 2) % M)) % M;
   return EQUIPMENT_CODE_ALPHABET[checkVal];
 }
 
 export interface EquipmentIdDiagnostics {
   /** Legacy-compatible 6-char alphanumeric check (accepts older existing codes) */
   validLegacyFormat: boolean;
-  /** True only when strictly using the 26-char safe alphabet AND matching the check character */
+  /** True only when strictly using the 25-char safe alphabet AND matching the check character */
   validStructured: boolean;
-  /** Any characters from the 10 excluded lookalikes found in the input */
+  /** Any characters from the 11 excluded characters found in the input */
   excludedChars: string[];
   /** True when all 6 chars are in the safe alphabet, but the 6th check character does not match */
   checkCharMismatch: boolean;
@@ -271,9 +274,9 @@ function isTrivialRun(body3: string): boolean {
 
 /**
  * Generates a structured 6-character code: [P1][P2][R1][R2][R3][K]
- * - P1, P2: 2-character Place prefix from the 26-char safe alphabet (or semi-random safe pair if omitted)
+ * - P1, P2: 2-character Place prefix from the 25-char safe alphabet (or semi-random safe pair if omitted)
  * - R1, R2, R3: 3 semi-random safe characters avoiding sequential runs / triplets
- * - K: ISO 7064 Mod 27,26 check character for instant typo detection
+ * - K: Weighted Mod 25 (radix 2) check character for 100% single-char & adjacent/jump-swap detection
  */
 export function generateEquipmentId(
   existingIds: string[] = [],
@@ -328,11 +331,47 @@ export function sanitizeEquipmentId(raw: string): string {
   return raw.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 6);
 }
 
+/**
+ * Builds the canonical deep-link URL encoded into printed QR stickers.
+ * Opening this URL lands directly on the item's detail & Kontrola screen.
+ */
+export function buildEquipmentCheckUrl(equipmentId: string, origin?: string): string {
+  const normalized = equipmentId.trim().toUpperCase();
+  const resolvedOrigin =
+    origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  if (resolvedOrigin) {
+    return `${resolvedOrigin.replace(/\/+$/, '')}/item/${encodeURIComponent(normalized)}`;
+  }
+  return normalized;
+}
+
+/**
+ * Extracts a 6-character equipment ID from a browser URL pathname/search
+ * supporting both `/item/XXXXXX` (canonical QR link) and `/?id=XXXXXX` (legacy).
+ */
+export function extractEquipmentIdFromUrl(pathname: string, search: string): string | null {
+  const pathMatch = pathname.match(/\/(?:item|e)\/([0-9A-Za-z]{6})(?:\/|$)/i);
+  if (pathMatch) {
+    const id = pathMatch[1].toUpperCase();
+    return isValidEquipmentId(id) ? id : null;
+  }
+  const params = new URLSearchParams(search);
+  const queryId = params.get('id')?.trim().toUpperCase();
+  if (queryId && isValidEquipmentId(queryId)) {
+    return queryId;
+  }
+  return null;
+}
+
 export function parseScannedEquipmentId(raw: string): string {
   const trimmed = raw.trim();
   const prefixMatch = trimmed.match(/FIREGUARD[:/ -]([0-9A-Za-z]{6})/i);
   if (prefixMatch) {
     return prefixMatch[1].toUpperCase();
+  }
+  const pathMatch = trimmed.match(/\/(?:item|e)\/([0-9A-Za-z]{6})(?:[/?#]|$)/i);
+  if (pathMatch) {
+    return pathMatch[1].toUpperCase();
   }
   const queryMatch = trimmed.match(/[?&]id=([0-9A-Za-z]{6})/i);
   if (queryMatch) {

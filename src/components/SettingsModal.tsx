@@ -115,7 +115,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     const excluded = findExcludedCodeChars(rawValue);
     if (excluded.length > 0) {
       setPrefixHint(
-        `Znak ${excluded.join(', ')} není povolen (kvůli záměně vynecháváme 0, O, 1, I, L, U, 5, S, 8, B).`
+        `Znak ${excluded.join(', ')} není povolen (kvůli záměně vynecháváme 0, O, 1, I, 2, Z, 5, S, 8, B, U).`
       );
     } else {
       setPrefixHint(null);
@@ -171,7 +171,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
       const prefix = (loc.codePrefix || '').trim().toUpperCase();
       if (!isValidPlacePrefix(prefix)) {
         setError(
-          `Umístění „${trimmed}“ musí mít 2znakový prefix z povolených znaků (bez 0, O, 1, I, L, U, 5, S, 8, B).`
+          `Umístění „${trimmed}“ musí mít 2znakový prefix z povolených znaků (bez 0, O, 1, I, 2, Z, 5, S, 8, B, U).`
         );
         return;
       }
@@ -421,7 +421,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Každé umístění má vlastní 2znakový prefix pro generování 6znakových kódů vybavení (bez matoucích znaků 0, O, 1, I, L, U, 5, S, 8, B). Stávající kódy položek zůstávají beze změny.
+                Každé umístění má vlastní 2znakový prefix pro generování 6znakových kódů vybavení (bez matoucích znaků 0, O, 1, I, 2, Z, 5, S, 8, B, U). Stávající kódy položek zůstávají beze změny.
               </p>
 
               {prefixHint && (

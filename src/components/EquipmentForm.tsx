@@ -1,17 +1,21 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckSquare,
   Copy,
+  Lock,
   MapPin,
   Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
+  Unlock,
   UserCheck,
 } from 'lucide-react';
+import ConfirmDialog from './ConfirmDialog';
 import { COMMON_PERFORMER_ROLES } from '../data/performerRoles';
 import {
   Equipment,
@@ -42,6 +46,7 @@ interface EquipmentFormProps {
   stationLocations: StationLocation[];
   isAdmin: boolean;
   canManageLocations: boolean;
+  canChangeCode: boolean;
   onSubmit: (data: EquipmentFormData) => void;
   onCancel: () => void;
   onDelete?: (item: Equipment) => void;
@@ -81,6 +86,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
   stationLocations,
   isAdmin,
   canManageLocations,
+  canChangeCode,
   onSubmit,
   onCancel,
   onDelete,
@@ -162,6 +168,10 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       : null
   );
   const [error, setError] = useState<string | null>(null);
+  const [isCodeUnlocked, setIsCodeUnlocked] = useState(false);
+  const [showUnlockCodeConfirm, setShowUnlockCodeConfirm] = useState(false);
+  const [pendingAutoGeneratePrefix, setPendingAutoGeneratePrefix] = useState<string | null>(null);
+  const [pendingRenamePayload, setPendingRenamePayload] = useState<EquipmentFormData | null>(null);
 
   const selectedCategory = useMemo(
     () => categories.find((c) => c.id === categoryId) || null,
@@ -271,9 +281,35 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
     }
   };
 
+  const isExistingItem = Boolean(initialData);
+  const isCodeLocked = isExistingItem && (!canChangeCode || !isCodeUnlocked);
+
   const handleGenerateId = () => {
+    if (isCodeLocked) return;
     setId(generateEquipmentId(existingIds, selectedLocationObj?.codePrefix));
     setIdWasEditedManually(false);
+    setError(null);
+  };
+
+  const handleConfirmUnlockCode = () => {
+    setShowUnlockCodeConfirm(false);
+    if (!canChangeCode) return;
+    setIsCodeUnlocked(true);
+    setError(null);
+    if (pendingAutoGeneratePrefix) {
+      const nextCode = generateEquipmentId(existingIds, pendingAutoGeneratePrefix);
+      setId(nextCode);
+      setIdWasEditedManually(true);
+      setPendingAutoGeneratePrefix(null);
+    }
+  };
+
+  const handleRelockOriginalCode = () => {
+    if (!initialData) return;
+    setId(initialData.id);
+    setIdWasEditedManually(true);
+    setIsCodeUnlocked(false);
+    setPendingAutoGeneratePrefix(null);
     setError(null);
   };
 
@@ -324,6 +360,10 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
         return;
       }
     } else {
+      if (isExistingItem && !canChangeCode) {
+        setError('Změnu kódu (QR štítku) existujícího vybavení může provést pouze Technik nebo Admin.');
+        return;
+      }
       const diag = diagnoseEquipmentId(normalizedId);
       if (!diag.validLegacyFormat) {
         setError('ID vybavení musí mít přesně 6 znaků.');
@@ -331,7 +371,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       }
       if (diag.excludedChars.length > 0) {
         setError(
-          `Nový kód nesmí obsahovat matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, L, U, 5, S, 8, B.`
+          `Nový kód nesmí obsahovat matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, 2, Z, 5, S, 8, B, U.`
         );
         return;
       }
@@ -412,7 +452,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
             })
             .filter((t) => t.title.length > 0);
 
-    onSubmit({
+    const payload: EquipmentFormData = {
       id: normalizedId,
       name: trimmedName,
       inventoryNumber: inventoryNumber.trim() || undefined,
@@ -426,7 +466,14 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
       maintenanceFrequency: parsedFrequency,
       notes: notes.trim(),
       customChecks: sanitizedCustomChecks,
-    });
+    };
+
+    if (isExistingItem && !keepingOriginal) {
+      setPendingRenamePayload(payload);
+      return;
+    }
+
+    onSubmit(payload);
   };
 
   return (
@@ -807,55 +854,102 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
           {/* Section 2: Station Instance Details */}
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <div>
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <label htmlFor="eq-id" className="block text-sm font-medium text-slate-700">
                   ID kusu / QR kód (6 znaků)
                 </label>
-                {initialData && !isKeepingExistingId && (
+                {isExistingItem && canChangeCode && !isCodeUnlocked && (
                   <button
                     type="button"
                     onClick={() => {
-                      setId(initialData.id);
-                      setIdWasEditedManually(true);
-                      setError(null);
+                      setPendingAutoGeneratePrefix(null);
+                      setShowUnlockCodeConfirm(true);
                     }}
-                    className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-900"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 transition-colors hover:text-amber-900"
                   >
-                    Vrátit původní ({initialData.id})
+                    <Unlock className="h-3.5 w-3.5" />
+                    <span>Změnit kód…</span>
+                  </button>
+                )}
+                {isExistingItem && isCodeUnlocked && initialData && (
+                  <button
+                    type="button"
+                    onClick={handleRelockOriginalCode}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Zamknout a vrátit ({initialData.id})</span>
                   </button>
                 )}
               </div>
-              <div className="mt-1.5 flex gap-2">
-                <input
-                  id="eq-id"
-                  type="text"
-                  value={id}
-                  onChange={(e) => {
-                    setId(sanitizeEquipmentId(e.target.value));
-                    setIdWasEditedManually(true);
-                    setError(null);
-                  }}
-                  maxLength={6}
-                  required
-                  className="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm font-semibold tracking-widest text-slate-900 uppercase focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleGenerateId}
-                  title={
-                    selectedLocationPrefix
-                      ? `Vygenerovat nový kód s prefixem ${selectedLocationPrefix}`
-                      : 'Vygenerovat nový kód'
-                  }
-                  aria-label="Vygenerovat nový kód"
-                  className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                </button>
-              </div>
+
+              {isCodeLocked ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <span
+                    id="eq-id"
+                    className="font-mono text-sm font-semibold tracking-widest text-slate-700 uppercase tabular-nums"
+                  >
+                    {id}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-400">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Uzamčeno</span>
+                  </span>
+                </div>
+              ) : (
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    id="eq-id"
+                    type="text"
+                    value={id}
+                    onChange={(e) => {
+                      setId(sanitizeEquipmentId(e.target.value));
+                      setIdWasEditedManually(true);
+                      setError(null);
+                    }}
+                    maxLength={6}
+                    required
+                    className={`block w-full rounded-xl border px-3.5 py-2.5 font-mono text-sm font-semibold tracking-widest text-slate-900 uppercase focus:ring-2 focus:outline-none ${
+                      isExistingItem
+                        ? 'border-amber-400 bg-amber-50/30 focus:border-amber-600 focus:ring-amber-600/15'
+                        : 'border-slate-300 bg-white focus:border-red-600 focus:ring-red-600/15'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerateId}
+                    title={
+                      selectedLocationPrefix
+                        ? `Vygenerovat nový kód s prefixem ${selectedLocationPrefix}`
+                        : 'Vygenerovat nový kód'
+                    }
+                    aria-label="Vygenerovat nový kód"
+                    className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {isExistingItem && isCodeUnlocked && initialData && (
+                <div className="mt-2 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>
+                    Pozor: měníte kód vytištěný na QR štítku. Původní nalepený QR štítek (
+                    <span className="font-mono font-semibold">{initialData.id}</span>) přestane po
+                    uložení fungovat — vytiskněte a nalepte nový.
+                  </span>
+                </div>
+              )}
 
               <div className="mt-1.5 text-xs">
-                {isKeepingExistingId ? (
+                {isCodeLocked ? (
+                  <p className="text-slate-500">
+                    {canChangeCode
+                      ? 'Kód je uzamčen, protože je vytištěný na QR štítku vybavení. Pro změnu klikněte na „Změnit kód…“.'
+                      : 'Kód a QR štítek jsou uzamčeny. Změnu kódu existující položky může provést pouze Technik nebo Admin.'}
+                  </p>
+                ) : isKeepingExistingId ? (
                   <p className="text-slate-500">
                     {idDiagnostics.validStructured
                       ? `Prefix ${id.slice(0, 2)} · kontrolní znak v pořádku.`
@@ -863,7 +957,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                   </p>
                 ) : idDiagnostics.excludedChars.length > 0 ? (
                   <p className="text-red-600">
-                    Zakázané matoucí znaky: {idDiagnostics.excludedChars.join(', ')} (nepoužíváme 0, O, 1, I, L, U, 5, S, 8, B).
+                    Zakázané matoucí znaky: {idDiagnostics.excludedChars.join(', ')} (nepoužíváme 0, O, 1, I, 2, Z, 5, S, 8, B, U).
                   </p>
                 ) : idDiagnostics.checkCharMismatch && idDiagnostics.expectedCheckChar ? (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-amber-700">
@@ -892,7 +986,7 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                   </p>
                 ) : (
                   <p className="text-slate-400">
-                    Formát: 2 znaky místa + 3 náhodné + 1 kontrolní (bez 0, O, 1, I, L, U, 5, S, 8, B).
+                    Formát: 2 znaky místa + 3 náhodné + 1 kontrolní (bez 0, O, 1, I, 2, Z, 5, S, 8, B, U).
                   </p>
                 )}
               </div>
@@ -1000,23 +1094,32 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
                   Přesouváte položku do{' '}
                   <span className="font-semibold">{selectedLocationObj.name}</span> (prefix{' '}
                   <span className="font-mono font-semibold">{selectedLocationPrefix}</span>).
-                  Původní kód <span className="font-mono font-semibold">{id}</span> zůstává
-                  zachován, nebo můžete volitelně vygenerovat nový kód pro nové umístění (historie
-                  kontrol zůstane zachována).
+                  Původní vytištěný kód <span className="font-mono font-semibold">{id}</span>{' '}
+                  zůstává zachován
+                  {canChangeCode
+                    ? ', nebo jej můžete jako Technik/Admin změnit na nový kód a vytisknout nový QR štítek.'
+                    : ' (změnu kódu a QR štítku může provést pouze Technik nebo Admin).'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextCode = generateEquipmentId(existingIds, selectedLocationPrefix);
-                    setId(nextCode);
-                    setIdWasEditedManually(true);
-                    setError(null);
-                  }}
-                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Vygenerovat kód ({selectedLocationPrefix}…)</span>
-                </button>
+                {canChangeCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isCodeUnlocked) {
+                        setPendingAutoGeneratePrefix(selectedLocationPrefix);
+                        setShowUnlockCodeConfirm(true);
+                      } else {
+                        const nextCode = generateEquipmentId(existingIds, selectedLocationPrefix);
+                        setId(nextCode);
+                        setIdWasEditedManually(true);
+                        setError(null);
+                      }
+                    }}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Změnit kód ({selectedLocationPrefix}…)</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1117,6 +1220,48 @@ const EquipmentForm: React.FC<EquipmentFormProps> = ({
           </div>
         </form>
       </div>
+
+      <ConfirmDialog
+        open={showUnlockCodeConfirm && Boolean(initialData) && canChangeCode}
+        title="Změnit kód a QR štítek položky?"
+        description={
+          initialData
+            ? `Kód „${initialData.id}“ je vytištěný na QR štítku nalepeném přímo na vybavení. Pokud kód změníte, stávající nalepený QR štítek přestane fungovat a bude nutné vytisknout a nalepit nový štítek. Historie kontrol zůstane zachována pod novým kódem. Opravdu chcete odemknout změnu kódu?`
+            : ''
+        }
+        confirmLabel="Odemknout změnu kódu"
+        cancelLabel="Ponechat původní"
+        destructive
+        onConfirm={handleConfirmUnlockCode}
+        onCancel={() => {
+          setShowUnlockCodeConfirm(false);
+          setPendingAutoGeneratePrefix(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingRenamePayload && initialData)}
+        title={
+          initialData && pendingRenamePayload
+            ? `Potvrdit změnu kódu ${initialData.id} → ${pendingRenamePayload.id}?`
+            : 'Potvrdit změnu kódu?'
+        }
+        description={
+          initialData && pendingRenamePayload
+            ? `Stávající nalepený QR štítek „${initialData.id}“ přestane po uložení fungovat. Po uložení ihned vytiskněte a nalepte nový QR štítek „${pendingRenamePayload.id}“ na vybavení. Celá historie kontrol bude převedena na nový kód.`
+            : ''
+        }
+        confirmLabel="Potvrdit změnu kódu"
+        cancelLabel="Zrušit"
+        destructive
+        onConfirm={() => {
+          if (!pendingRenamePayload) return;
+          const toSubmit = pendingRenamePayload;
+          setPendingRenamePayload(null);
+          onSubmit(toSubmit);
+        }}
+        onCancel={() => setPendingRenamePayload(null)}
+      />
     </div>
   );
 };

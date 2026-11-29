@@ -64,9 +64,9 @@ function getBootstrapAdminEmail(): string | null {
 export const DEFAULT_STATION_LOCATIONS: StationLocation[] = [
   { id: 'loc-cas-30r', name: 'CAS 30R', codePrefix: 'CA', sortOrder: 0 },
   { id: 'loc-da', name: 'DA (Dopravní automobil)', codePrefix: 'DA', sortOrder: 1 },
-  { id: 'loc-boat', name: 'Člun', codePrefix: 'CN', sortOrder: 2 },
+  { id: 'loc-boat', name: 'Člun', codePrefix: 'CL', sortOrder: 2 },
   { id: 'loc-garage', name: 'Stanice · Garáž', codePrefix: 'GA', sortOrder: 3 },
-  { id: 'loc-storage', name: 'Stanice · Sklad', codePrefix: 'KA', sortOrder: 4 },
+  { id: 'loc-storage', name: 'Stanice · Sklad', codePrefix: 'KL', sortOrder: 4 },
   { id: 'loc-trailer', name: 'Technický přívěs', codePrefix: 'TP', sortOrder: 5 },
 ];
 
@@ -134,7 +134,7 @@ function sanitizeIncomingLocations(input: unknown): StationLocation[] {
     if (rawPrefix) {
       if (!isValidPlacePrefix(rawPrefix)) {
         throw new DomainError(
-          `Prefix „${rawPrefix}“ pro umístění „${trimmedName}“ musí mít přesně 2 povolené znaky (bez 0, O, 1, I, L, U, 5, S, 8, B).`,
+          `Prefix „${rawPrefix}“ pro umístění „${trimmedName}“ musí mít přesně 2 povolené znaky (bez 0, O, 1, I, 2, Z, 5, S, 8, B, U).`,
           400
         );
       }
@@ -2258,7 +2258,7 @@ export async function upsertStationEquipment(
       if (!diag.validStructured) {
         if (diag.excludedChars.length > 0) {
           throw new DomainError(
-            `Nový kód obsahuje zakázané matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, L, U, 5, S, 8, B.`,
+            `Nový kód obsahuje zakázané matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, 2, Z, 5, S, 8, B, U.`,
             400
           );
         }
@@ -2372,7 +2372,7 @@ export async function renameStationEquipment(
         if (!diag.validStructured) {
           if (diag.excludedChars.length > 0) {
             throw new DomainError(
-              `Nový kód obsahuje zakázané matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, L, U, 5, S, 8, B.`,
+              `Nový kód obsahuje zakázané matoucí znaky (${diag.excludedChars.join(', ')}). Nepoužívejte 0, O, 1, I, 2, Z, 5, S, 8, B, U.`,
               400
             );
           }

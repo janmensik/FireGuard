@@ -217,7 +217,7 @@ const Scanner: React.FC<ScannerProps> = ({ existingIds = [], onScan, onClose }) 
               {manualError && <p className="mt-1.5 text-xs text-red-600">{manualError}</p>}
               {!manualError && (
                 <p className="mt-1.5 text-center text-[11px] text-slate-400">
-                  Nové 6znakové kódy nepoužívají matoucí znaky 0, O, 1, I, L, U, 5, S, 8, B.
+                  Nové 6znakové kódy nepoužívají matoucí znaky 0, O, 1, I, 2, Z, 5, S, 8, B, U.
                 </p>
               )}
             </div>

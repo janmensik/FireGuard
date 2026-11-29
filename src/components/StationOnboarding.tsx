@@ -85,7 +85,7 @@ const StationOnboarding: React.FC<StationOnboardingProps> = ({
     const excluded = findExcludedCodeChars(rawValue);
     if (excluded.length > 0) {
       setPrefixHint(
-        `Znak ${excluded.join(', ')} není povolen (kvůli záměně vynecháváme 0, O, 1, I, L, U, 5, S, 8, B).`
+        `Znak ${excluded.join(', ')} není povolen (kvůli záměně vynecháváme 0, O, 1, I, 2, Z, 5, S, 8, B, U).`
       );
     } else {
       setPrefixHint(null);
@@ -143,7 +143,7 @@ const StationOnboarding: React.FC<StationOnboardingProps> = ({
       const prefix = (loc.codePrefix || '').trim().toUpperCase();
       if (!isValidPlacePrefix(prefix)) {
         setError(
-          `Umístění „${n}“ musí mít 2znakový prefix z povolených znaků (bez 0, O, 1, I, L, U, 5, S, 8, B).`
+          `Umístění „${n}“ musí mít 2znakový prefix z povolených znaků (bez 0, O, 1, I, 2, Z, 5, S, 8, B, U).`
         );
         return;
       }
@@ -327,7 +327,7 @@ const StationOnboarding: React.FC<StationOnboardingProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Přidejte vozidla a prostory stanice. Každé umístění má unikátní 2znakový prefix, kterým začínají 6znakové kódy vybavení (bez matoucích znaků 0, O, 1, I, L, U, 5, S, 8, B).
+                Přidejte vozidla a prostory stanice. Každé umístění má unikátní 2znakový prefix, kterým začínají 6znakové kódy vybavení (bez matoucích znaků 0, O, 1, I, 2, Z, 5, S, 8, B, U).
               </p>
 
               {prefixHint && (

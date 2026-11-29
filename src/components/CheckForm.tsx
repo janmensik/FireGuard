@@ -1,6 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { addDays, format } from 'date-fns';
-import { ArrowLeft, CheckCircle2, Info, OctagonAlert, UserCheck, Wrench } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  History,
+  Info,
+  OctagonAlert,
+  Pencil,
+  UserCheck,
+  Wrench,
+} from 'lucide-react';
 import {
   CheckFormData,
   CheckOutcome,
@@ -23,6 +32,8 @@ interface CheckFormProps {
   defaultPerformer?: string;
   onSubmit: (log: CheckFormData) => void;
   onCancel: () => void;
+  onOpenHistory?: () => void;
+  onEdit?: () => void;
 }
 
 const OUTCOME_OPTIONS: {
@@ -62,6 +73,8 @@ const CheckForm: React.FC<CheckFormProps> = ({
   defaultPerformer = '',
   onSubmit,
   onCancel,
+  onOpenHistory,
+  onEdit,
 }) => {
   const hasCustomChecks = Array.isArray(equipment.customChecks);
   const tasks = useMemo(
@@ -131,14 +144,39 @@ const CheckForm: React.FC<CheckFormProps> = ({
 
   return (
     <div className="mx-auto max-w-2xl">
-      <button
-        type="button"
-        onClick={onCancel}
-        className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        <span>Zpět</span>
-      </button>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 transition-colors hover:text-slate-900"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Zpět</span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          {onOpenHistory && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Historie kontrol</span>
+            </button>
+          )}
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Upravit položku</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
         <div className="border-b border-slate-100 pb-5">
@@ -174,7 +212,7 @@ const CheckForm: React.FC<CheckFormProps> = ({
             </span>
           </div>
           <h1 className="mt-1.5 text-xl font-bold tracking-tight text-slate-900">
-            Záznam kontroly — {equipment.name}
+            Detail a kontrola — {equipment.name}
           </h1>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
             Poslední kontrola: {formatCzechDate(equipment.lastCheckDate)} · Příští termín po
@@ -184,14 +222,27 @@ const CheckForm: React.FC<CheckFormProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
-          {/* Model maintenance instructions */}
-          {maintenanceNotes && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs leading-relaxed text-slate-600">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-              <div>
-                <span className="font-semibold text-slate-800">Pokyny pro model: </span>
-                {maintenanceNotes}
-              </div>
+          {/* Item-specific & model maintenance notes */}
+          {(equipment.notes?.trim() || maintenanceNotes) && (
+            <div className="space-y-2.5">
+              {equipment.notes?.trim() && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/60 px-4 py-3 text-xs leading-relaxed text-amber-950">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <span className="font-semibold">Poznámka ke kusu: </span>
+                    {equipment.notes}
+                  </div>
+                </div>
+              )}
+              {maintenanceNotes && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs leading-relaxed text-slate-600">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                  <div>
+                    <span className="font-semibold text-slate-800">Pokyny pro model: </span>
+                    {maintenanceNotes}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

@@ -1,15 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, Download, Printer, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Link2, Printer, X } from 'lucide-react';
 import { Equipment, EquipmentCategory, GlobalEquipmentModel } from '../types';
-import { formatIntervalDays } from '../utils';
-
-function buildEquipmentQrValue(equipmentId: string): string {
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/?id=${encodeURIComponent(equipmentId)}`;
-  }
-  return equipmentId;
-}
+import { buildEquipmentCheckUrl, formatIntervalDays } from '../utils';
 
 interface QRCodeModalProps {
   equipment: Equipment | null;
@@ -26,7 +19,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
   stationName,
   onClose,
 }) => {
-  const [copied, setCopied] = useState(false);
+  const [copiedMode, setCopiedMode] = useState<'link' | 'id' | null>(null);
   const qrContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -40,11 +33,13 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
 
   if (!equipment) return null;
 
-  const handleCopyId = async () => {
+  const qrUrl = buildEquipmentCheckUrl(equipment.id);
+
+  const handleCopy = async (text: string, mode: 'link' | 'id') => {
     try {
-      await navigator.clipboard.writeText(equipment.id);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
+      setTimeout(() => setCopiedMode((prev) => (prev === mode ? null : prev)), 1800);
     } catch {
       // Ignore clipboard failures in restricted contexts
     }
@@ -99,7 +94,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
         <div className="print-label-card mt-5 flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center">
           <div ref={qrContainerRef} className="rounded-xl border border-slate-200 bg-white p-4">
             <QRCodeSVG
-              value={buildEquipmentQrValue(equipment.id)}
+              value={qrUrl}
               size={180}
               level="M"
               includeMargin={false}
@@ -133,14 +128,44 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
           )}
         </div>
 
-        <div className="no-print mt-5 grid grid-cols-3 gap-2">
+        {/* Direct check deep-link preview */}
+        <div className="no-print mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-1.5 text-slate-600">
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <a
+              href={qrUrl}
+              className="truncate font-mono text-[11px] text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-red-600"
+              title="Otevřít odkaz na detail položky a kontrolu"
+            >
+              {qrUrl}
+            </a>
+          </div>
           <button
             type="button"
-            onClick={handleCopyId}
+            onClick={() => handleCopy(qrUrl, 'link')}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
+          >
+            {copiedMode === 'link' ? (
+              <Check className="h-3 w-3 text-emerald-600" />
+            ) : (
+              <ExternalLink className="h-3 w-3" />
+            )}
+            <span>{copiedMode === 'link' ? 'Zkopírováno' : 'Odkaz'}</span>
+          </button>
+        </div>
+
+        <div className="no-print mt-4 grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => handleCopy(equipment.id, 'id')}
             className="flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Zkopírováno' : 'Kopírovat'}</span>
+            {copiedMode === 'id' ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            <span>{copiedMode === 'id' ? 'Zkopírováno' : 'Kód ID'}</span>
           </button>
           <button
             type="button"
@@ -219,7 +244,7 @@ export const QRLabelsSheet: React.FC<QRLabelsSheetProps> = ({
               >
                 <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
                   <QRCodeSVG
-                    value={buildEquipmentQrValue(item.id)}
+                    value={buildEquipmentCheckUrl(item.id)}
                     size={84}
                     level="M"
                     includeMargin={false}
