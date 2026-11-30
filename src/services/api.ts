@@ -1,5 +1,6 @@
 import {
   CheckFormData,
+  CheckOutcome,
   Equipment,
   EquipmentCategory,
   GlobalEquipmentModel,
@@ -25,8 +26,31 @@ export interface BootstrapPayload {
   categories: EquipmentCategory[];
   models: GlobalEquipmentModel[];
   inventory: Equipment[];
-  logs: MaintenanceLog[];
+  recentLogs: MaintenanceLog[];
   pendingInvitationsForUser: StationInvitation[];
+}
+
+export interface LogsPagePayload {
+  items: MaintenanceLog[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalCount: number;
+}
+
+export interface LogsPageParams {
+  equipmentId?: string;
+  statusAfter?: CheckOutcome;
+  fromDate?: string;
+  toDate?: string;
+  cursor?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
+export interface BulkCheckResponse {
+  updatedCount: number;
+  updatedItems: Equipment[];
+  createdLogs: MaintenanceLog[];
 }
 
 export interface StationInvitationWithLinks extends StationInvitation {
@@ -45,12 +69,59 @@ export interface InviteMemberResponse {
   existingUserInOtherStation?: boolean;
 }
 
-async function publicRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+interface RequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 20_000;
+const LONG_REQUEST_TIMEOUT_MS = 45_000;
+
+async function fetchWithTimeout(
+  path: string,
+  init: RequestOptions = {}
+): Promise<Response> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: externalSignal, ...fetchInit } = init;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0
+      ? globalThis.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    return await fetch(path, { ...fetchInit, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Server neodpověděl včas. Zkontrolujte připojení a zkuste to znovu.');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+async function publicRequest<T>(path: string, init: RequestOptions = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetchWithTimeout(path, { ...init, headers });
   if (!response.ok) {
     const errBody = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(errBody?.error || `Požadavek selhal (${response.status}).`);
@@ -59,7 +130,11 @@ async function publicRequest<T>(path: string, init: RequestInit = {}): Promise<T
   return (await response.json()) as T;
 }
 
-async function apiRequest<T>(path: string, init: RequestInit = {}, retryOn401 = true): Promise<T> {
+async function apiRequest<T>(
+  path: string,
+  init: RequestOptions = {},
+  retryOn401 = true
+): Promise<T> {
   const token = await getActiveAuthToken(false);
   if (!token) {
     throw new Error('Uživatel není přihlášen.');
@@ -71,7 +146,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}, retryOn401 = 
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(path, {
+  const response = await fetchWithTimeout(path, {
     ...init,
     headers,
   });
@@ -84,7 +159,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}, retryOn401 = 
       if (init.body && !retryHeaders.has('Content-Type')) {
         retryHeaders.set('Content-Type', 'application/json');
       }
-      const retryRes = await fetch(path, {
+      const retryRes = await fetchWithTimeout(path, {
         ...init,
         headers: retryHeaders,
       });
@@ -162,25 +237,27 @@ export const apiService = {
     return { user: res.user, stationSettings: res.stationSettings };
   },
 
-  async previewInvitation(token: string): Promise<InvitePreview> {
+  async previewInvitation(token: string, signal?: AbortSignal): Promise<InvitePreview> {
     return publicRequest<InvitePreview>(
-      `/api/invitations/preview?token=${encodeURIComponent(token)}`
+      `/api/invitations/preview?token=${encodeURIComponent(token)}`,
+      { signal }
     );
   },
 
   // --- Bootstrap & Account ---
 
-  async bootstrap(inviteToken?: string): Promise<BootstrapPayload> {
+  async bootstrap(inviteToken?: string, signal?: AbortSignal): Promise<BootstrapPayload> {
     return apiRequest<BootstrapPayload>('/api/bootstrap', {
       headers: inviteToken ? { 'X-Invite-Token': inviteToken } : undefined,
+      signal,
     });
   },
 
-  async getMe(): Promise<{
+  async getMe(signal?: AbortSignal): Promise<{
     user: User;
     stationSettings: StationSettings;
   }> {
-    return apiRequest('/api/me');
+    return apiRequest('/api/me', { signal });
   },
 
   async createStationForSelf(): Promise<{ user: User; stationSettings: StationSettings }> {
@@ -209,11 +286,11 @@ export const apiService = {
 
   // --- Firestation Team & Invitations (Manager / Admin) ---
 
-  async getStationTeam(): Promise<{
+  async getStationTeam(signal?: AbortSignal): Promise<{
     members: StationMember[];
     invitations: StationInvitationWithLinks[];
   }> {
-    return apiRequest('/api/station/team');
+    return apiRequest('/api/station/team', { signal });
   },
 
   async inviteStationMember(params: {
@@ -253,11 +330,11 @@ export const apiService = {
 
   // --- Global Admin User Management ---
 
-  async getAdminUsers(): Promise<{
+  async getAdminUsers(signal?: AbortSignal): Promise<{
     users: StationMember[];
     stations: StationSummary[];
   }> {
-    return apiRequest('/api/admin/users');
+    return apiRequest('/api/admin/users', { signal });
   },
 
   async adminUpdateUser(
@@ -278,8 +355,8 @@ export const apiService = {
 
   // --- Global Equipment Categories ---
 
-  async getCategories(): Promise<EquipmentCategory[]> {
-    return apiRequest<EquipmentCategory[]>('/api/categories');
+  async getCategories(signal?: AbortSignal): Promise<EquipmentCategory[]> {
+    return apiRequest<EquipmentCategory[]>('/api/categories', { signal });
   },
 
   async saveCategory(category: EquipmentCategory): Promise<EquipmentCategory> {
@@ -291,8 +368,8 @@ export const apiService = {
 
   // --- Global Equipment Models ---
 
-  async getModels(): Promise<GlobalEquipmentModel[]> {
-    return apiRequest<GlobalEquipmentModel[]>('/api/models');
+  async getModels(signal?: AbortSignal): Promise<GlobalEquipmentModel[]> {
+    return apiRequest<GlobalEquipmentModel[]>('/api/models', { signal });
   },
 
   async createModelFromCategoryDefaults(params: {
@@ -315,6 +392,7 @@ export const apiService = {
     return apiRequest<GlobalEquipmentModel>(`/api/models/${encodeURIComponent(model.id)}`, {
       method: 'PUT',
       body: JSON.stringify({ model, syncIntervalToExistingUnits }),
+      timeoutMs: syncIntervalToExistingUnits ? LONG_REQUEST_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
     });
   },
 
@@ -326,8 +404,8 @@ export const apiService = {
 
   // --- Station Inventory ---
 
-  async getInventory(): Promise<Equipment[]> {
-    return apiRequest<Equipment[]>('/api/inventory');
+  async getInventory(signal?: AbortSignal): Promise<Equipment[]> {
+    return apiRequest<Equipment[]>('/api/inventory', { signal });
   },
 
   async saveEquipment(item: Equipment): Promise<Equipment> {
@@ -362,9 +440,18 @@ export const apiService = {
 
   // --- Maintenance Logs & Bulk Checks ---
 
-  async getLogs(equipmentId?: string): Promise<MaintenanceLog[]> {
-    const query = equipmentId ? `?equipmentId=${encodeURIComponent(equipmentId)}` : '';
-    return apiRequest<MaintenanceLog[]>(`/api/logs${query}`);
+  async getLogsPage(params: LogsPageParams = {}): Promise<LogsPagePayload> {
+    const query = new URLSearchParams();
+    if (params.equipmentId) query.set('equipmentId', params.equipmentId);
+    if (params.statusAfter) query.set('statusAfter', params.statusAfter);
+    if (params.fromDate) query.set('fromDate', params.fromDate);
+    if (params.toDate) query.set('toDate', params.toDate);
+    if (params.cursor) query.set('cursor', params.cursor);
+    if (params.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest<LogsPagePayload>(`/api/logs${qs ? `?${qs}` : ''}`, {
+      signal: params.signal,
+    });
   },
 
   async saveLog(log: MaintenanceLog): Promise<MaintenanceLog> {
@@ -382,12 +469,12 @@ export const apiService = {
       statusAfter: MaintenanceLog['statusAfter'];
       completedTasks: string[];
     }
-  ): Promise<number> {
-    const res = await apiRequest<{ updatedCount: number }>('/api/checks/bulk', {
+  ): Promise<BulkCheckResponse> {
+    return apiRequest<BulkCheckResponse>('/api/checks/bulk', {
       method: 'POST',
       body: JSON.stringify({ equipmentIds, logData }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     });
-    return res.updatedCount;
   },
 
   async importGlobalCatalogCsv(
@@ -396,6 +483,7 @@ export const apiService = {
     return apiRequest('/api/catalog/import-csv', {
       method: 'POST',
       body: JSON.stringify({ categories: incomingCategories }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     });
   },
 };

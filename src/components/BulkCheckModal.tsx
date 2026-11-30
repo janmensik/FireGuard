@@ -17,7 +17,7 @@ interface BulkCheckModalProps {
   categoryMap: Record<string, EquipmentCategory>;
   modelMap: Record<string, GlobalEquipmentModel>;
   defaultPerformer?: string;
-  onSubmit: (data: CheckFormData) => Promise<void>;
+  onSubmit: (data: Omit<CheckFormData, 'checkDate'>) => Promise<void>;
   onClose: () => void;
 }
 

@@ -37,9 +37,10 @@ import {
   getAllModels,
   getInvitationPreview,
   getPendingInvitationsForEmail,
+  getRecentStationLogs,
   getStationInventory,
   getStationInvitations,
-  getStationLogs,
+  getStationLogsPage,
   getStationMembers,
   importGlobalCatalogCategories,
   inviteOrConnectUserToStation,
@@ -68,6 +69,7 @@ import {
   individualCheckBodySchema,
   inviteMemberBodySchema,
   loginBodySchema,
+  logsQuerySchema,
   maintenanceLogBodySchema,
   registerBodySchema,
   settingsBodySchema,
@@ -298,22 +300,23 @@ async function startServer() {
     requireAuth,
     asyncHandler(async (req, res) => {
       const dbUser = req.dbUser!;
-      const [categories, models, inventory, logs, pendingInvitationsForUser] = await Promise.all([
-        getAllCategories(),
-        getAllModels(),
-        dbUser.stationId
-          ? getStationInventory(dbUser.stationId, dbUser.warningDaysBeforeDue)
-          : Promise.resolve([]),
-        dbUser.stationId ? getStationLogs(dbUser.stationId, undefined, 500) : Promise.resolve([]),
-        getPendingInvitationsForEmail(dbUser.email),
-      ]);
+      const [categories, models, inventory, recentLogs, pendingInvitationsForUser] =
+        await Promise.all([
+          getAllCategories(),
+          getAllModels(),
+          dbUser.stationId
+            ? getStationInventory(dbUser.stationId, dbUser.warningDaysBeforeDue)
+            : Promise.resolve([]),
+          dbUser.stationId ? getRecentStationLogs(dbUser.stationId, 10) : Promise.resolve([]),
+          getPendingInvitationsForEmail(dbUser.email),
+        ]);
       res.json({
         user: toClientUser(dbUser),
         stationSettings: toStationSettings(dbUser),
         categories,
         models,
         inventory,
-        logs,
+        recentLogs,
         pendingInvitationsForUser,
       });
     })
@@ -719,18 +722,16 @@ async function startServer() {
     requireAuth,
     requireStation,
     asyncHandler(async (req, res) => {
-      const equipmentId =
-        typeof req.query.equipmentId === 'string' && req.query.equipmentId.trim()
-          ? req.query.equipmentId.trim()
-          : undefined;
-      const rawLimit =
-        typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined;
-      const limit =
-        typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
-          ? rawLimit
-          : undefined;
-      const logs = await getStationLogs(req.dbUser!.stationId!, equipmentId, limit);
-      res.json(logs);
+      const parsedQuery = logsQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        const firstIssue = parsedQuery.error.issues[0];
+        res.status(400).json({
+          error: firstIssue?.message || 'Neplatné parametry dotazu historie.',
+        });
+        return;
+      }
+      const page = await getStationLogsPage(req.dbUser!.stationId!, parsedQuery.data);
+      res.json(page);
     })
   );
 
@@ -750,7 +751,7 @@ async function startServer() {
       };
       const created = await createMaintenanceLog(req.dbUser!.stationId!, req.dbUser!.uid, {
         equipmentId: body.equipmentId,
-        checkDate: body.checkDate || new Date().toISOString(),
+        checkDate: body.checkDate,
         performedBy: body.performedBy,
         notes: body.notes,
         statusAfter: body.statusAfter,
@@ -776,14 +777,14 @@ async function startServer() {
         };
       };
       const dbUser = req.dbUser!;
-      const updatedCount = await performStationBulkCheck(
+      const result = await performStationBulkCheck(
         dbUser.stationId!,
         dbUser.uid,
         dbUser.warningDaysBeforeDue,
         body.equipmentIds,
         body.logData
       );
-      res.json({ updatedCount });
+      res.json(result);
     })
   );
 

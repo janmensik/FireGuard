@@ -173,6 +173,11 @@ export const maintenanceLogs = pgTable(
   },
   (table) => [
     index('maintenance_logs_station_date_idx').on(table.stationId, table.checkDate),
+    index('maintenance_logs_station_equipment_date_idx').on(
+      table.stationId,
+      table.equipmentId,
+      table.checkDate
+    ),
     index('maintenance_logs_equipment_idx').on(table.equipmentId),
   ]
 );

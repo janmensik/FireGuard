@@ -19,7 +19,7 @@
   - Uses an ultra-strict 25-character alphabet allowing `L` and omitting lookalikes/undesirable characters (`0, O, 1, I, 2, Z, 5, S, 8, B, U`).
   - Starts with a customizable 2-character Place prefix (e.g., `CA` for CAS 30R, `DA` for Dopravní automobil, `CL` for Člun) followed by 3 semi-random characters and a **weighted Mod 25** check character for 100% single-character and adjacent/jump-swap typo detection.
   - Built-in camera QR scanner, manual lookup with typo diagnostics, canonical deep-link QR labels (`/item/XXXXXX` opening directly into the item's inspection view), printable QR label sheets, and CSV export.
-- **PostgreSQL-Only Persistence**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency (Firebase is used strictly for optional Google OAuth sign-in).
+- **PostgreSQL-Only Persistence & Paginated Audit History**: Powered by PostgreSQL (Cloud SQL) and Drizzle ORM with zero Firestore dependency (Firebase is used strictly for optional Google OAuth sign-in), cursor-paginated inspection history with server-side status/date filters, and set-based batched SQL bulk checks.
 
 ---
 
@@ -59,8 +59,9 @@
 | `npm run dev` | Starts Express + Vite dev server via `tsx server.ts` on port `3000` |
 | `npm run build` | Builds the production React frontend bundle into `dist/` |
 | `npm run start` | Runs the production Node.js 22 server (`node server.ts`) serving `dist/` and `/api/*` |
-| `npm run lint` | Runs strict TypeScript typechecking (`tsc --noEmit`) |
-| `npm test` | Runs Vitest unit tests (`vitest run`) covering code engine, auth crypto, status logic, and Zod schemas |
+| `npm run clean` | Cross-platform removal of the `dist/` build output |
+| `npm run lint` | Runs strict TypeScript (`"strict": true`) typechecking (`tsc --noEmit`) |
+| `npm test` | Runs Vitest unit & PostgreSQL repository integration tests (`vitest run`) |
 
 ---
 

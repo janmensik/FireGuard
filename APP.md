@@ -58,14 +58,14 @@ The application is designed around a **shared read-only global catalog** of equi
 
 | Layer | Technology | Role |
 | --- | --- | --- |
-| Frontend UI | React 19, TypeScript 5.8, Vite 6 (`React.lazy` + `manualChunks`) | Single-page application with code-split views/modals and QR deep-linking (`/item/<ID>` & legacy `/?id=`) |
+| Frontend UI | React 19, TypeScript 5.8 (`"strict": true`), Vite 6 (`React.lazy` + `manualChunks`) | Single-page application with code-split views/modals, decomposed `AppShell`/`DashboardView`/`InventoryView`, and QR deep-linking (`/item/<ID>` & legacy `/?id=`) |
 | Styling | Tailwind CSS 4 (`@tailwindcss/vite`), Lucide React | Responsive desktop sidebar + mobile bottom-tab navigation, print-ready QR label sheets |
 | QR & Dates | `html5-qrcode`, `qrcode.react`, `date-fns` | Camera QR scanning, deep-link QR label rendering, Czech date/due-interval math |
 | Backend Server | Node.js 22 (native ESM `.ts`), Express 4, `helmet`, `compression`, `express-rate-limit`, `zod` | Single-process full-stack server hosting `/api/*`, `/healthz`, and compressed/cached SPA assets |
-| Database & ORM | PostgreSQL (Google Cloud SQL), `pg`, Drizzle ORM, `drizzle-kit` | Primary and sole persistent data store with indexed hot paths (zero Firestore usage) |
+| Database & ORM | PostgreSQL (Google Cloud SQL), `pg`, Drizzle ORM, `drizzle-kit` | Primary and sole persistent data store with composite hot-path indexes and set-based batched SQL writes (zero Firestore usage) |
 | Authentication | Node `crypto` (async `scrypt` N=32768 + HMAC-SHA256 w/ `token_version`), `firebase` + `firebase-admin` | Email+password auth stored in PostgreSQL; Firebase used strictly for Google OAuth popup & server-side ID token verification |
 | Outbound Mail | `nodemailer` | Optional SMTP delivery of firestation invitation emails |
-| Automated Tests | Vitest (`npm test`) | Unit tests for equipment code engine, auth crypto, status calculation, and Zod request schemas |
+| Automated Tests | Vitest (`npm test`) | Unit tests (code engine, auth crypto, status logic, strict ISO date & query schemas) + PostgreSQL repository integration tests (>500-log cursor pagination, batched bulk/sync transactions, tenant isolation) |
 
 ---
 
@@ -317,7 +317,7 @@ equipment_categories (1) ──┬── (N) global_models (1) ── (N) equipm
 - `station_locations_station_idx` (`station_locations.station_id`)
 - `station_invitations_email_lower_idx` (`lower(station_invitations.email)`) & `station_invitations_station_idx` (`station_invitations.station_id`)
 - `equipment_station_idx` (`equipment.station_id`) & `equipment_station_next_check_idx` (`equipment.station_id, equipment.next_check_date`)
-- `maintenance_logs_station_date_idx` (`maintenance_logs.station_id, maintenance_logs.check_date`) & `maintenance_logs_equipment_idx` (`maintenance_logs.equipment_id`)
+- `maintenance_logs_station_date_idx` (`maintenance_logs.station_id, maintenance_logs.check_date`), `maintenance_logs_station_equipment_date_idx` (`maintenance_logs.station_id, maintenance_logs.equipment_id, maintenance_logs.check_date`), & `maintenance_logs_equipment_idx` (`maintenance_logs.equipment_id`)
 
 ---
 
@@ -338,7 +338,7 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 | Method | Endpoint | Middleware | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/api/me` | `requireAuth` | Return current user profile & station settings |
-| `GET` | `/api/bootstrap` | `requireAuth` | Load user, station settings (with Places + prefixes), global catalog, station inventory, latest 500 station logs, and pending user invitations |
+| `GET` | `/api/bootstrap` | `requireAuth` | Load user, station settings (with Places + prefixes), global catalog, station inventory, 10 most recent station logs (`recentLogs`) for dashboard activity, and pending user invitations |
 | `POST` | `/api/account/create-station` | `requireAuth` | Create a new empty firestation for a disconnected user |
 | `POST` | `/api/invitations/accept` | `requireAuth` + Zod | Accept a pending station invitation matching the authenticated user's email |
 | `PUT` | `/api/settings` | `requireAuth, requireManager` + Zod | Update user profile, station metadata, warning days, and Places (with 2-char prefixes); marks `onboardingCompleted = true` |
@@ -377,10 +377,10 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 | `PUT` | `/api/inventory/:id` | `requireAuth, requireSpecialist` | Create new equipment (enforces structured 6-char code) or update existing equipment (preserves legacy codes) |
 | `PUT` | `/api/inventory/:oldId/rename` | `requireAuth, requireEquipmentCodeChange` | Update equipment and rename its 6-character ID (`admin` or `specialist` only; enforces structured format, cascades to `maintenance_logs`) |
 | `DELETE` | `/api/inventory/:id` | `requireAuth, requireSpecialist` | Delete equipment and cascade-delete its logs |
-| `POST` | `/api/inventory/:id/check` | `requireAuth, requireStation` | Atomically record an individual inspection and update equipment timestamps/status (accessible to `user` role) |
-| `GET` | `/api/logs` | `requireAuth, requireStation` | List station maintenance logs (optional `?equipmentId=`) |
-| `POST` | `/api/logs` | `requireAuth, requireStation` | Append a maintenance log for an owned station equipment item |
-| `POST` | `/api/checks/bulk` | `requireAuth, requireSpecialist` | Record a bulk inspection across multiple station items sharing the same maintenance interval |
+| `POST` | `/api/inventory/:id/check` | `requireAuth, requireStation` + Zod | Atomically record an individual inspection (strict ISO 8601 date validation, rejecting malformed/future dates with `400`) and update equipment timestamps/status (accessible to `user` role) |
+| `GET` | `/api/logs` | `requireAuth, requireStation` + Zod | Cursor-paginated station maintenance logs (`{ items, nextCursor, hasMore, totalCount }`) ordered by `(checkDate DESC, id DESC)` with bounded `limit` (default 50, max 100) and optional `equipmentId`, `statusAfter`, `fromDate`, `toDate`, and `cursor` query parameters |
+| `POST` | `/api/logs` | `requireAuth, requireStation` + Zod | Append a maintenance log (strict ISO 8601 date validation) for an owned station equipment item |
+| `POST` | `/api/checks/bulk` | `requireAuth, requireSpecialist` + Zod | Set-based batched SQL bulk inspection (`UPDATE ... FROM (VALUES ...)` + multi-row `INSERT`) across up to 500 station items sharing the same maintenance interval; returns `{ updatedCount, updatedItems, createdLogs }` |
 
 ---
 
@@ -389,9 +389,9 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 - **Password Storage & Rotation**: Async salted `scrypt` (`N=32768, r=8, p=1`, 64-byte derived key, min 10-char policy) verified with `crypto.timingSafeEqual`, dummy `scrypt` on missing users to eliminate timing enumeration, transparent upgrade of legacy hashes on login, and self-service password rotation (`POST /api/auth/change-password`).
 - **In-Memory Revocable Tokens**: Password session tokens are stored strictly in JS memory (never `localStorage`/`sessionStorage`) and include `tv` (`users.token_version`), enabling instant server-side revocation on password change, role change, station disconnect, or Google-account linking.
 - **Rate Limiting & HTTP Hardening**: `helmet` security headers (configured for iframe & Google OAuth popup compatibility), `x-powered-by` disabled, `compression`, tight `256kb` default JSON body limit (`2mb` strictly on admin CSV import), and `express-rate-limit` on `/api/auth/login`, `/api/auth/register`, `/api/auth/change-password`, and `/api/invitations/preview`.
-- **Schema Validation & Server-Side IDs**: All write endpoints validate request bodies with Zod (`src/server/schemas.ts`), cap array lengths (e.g., 500 IDs on bulk checks, 200 categories on CSV import), and always generate `maintenance_logs.id` server-side via `crypto.randomUUID()`.
-- **Strict Tenant Scoping & Anti-Enumeration**: Every inventory, location, team, invitation, and log query filters by `req.dbUser.stationId` on the server; cross-station equipment ID collisions return a generic conflict message without revealing another station's existence; `?invite=` and `?id=` URL parameters are stripped from the browser address bar immediately on load.
-- **Parameterized Queries & Email Safety**: 100% of SQL queries go through Drizzle ORM bindings; invitation emails HTML-escape all dynamic fields and sanitize the `Host` header fallback when `APP_URL` is unset.
+- **Schema & Date Validation + Server-Side IDs**: All write endpoints and paginated query parameters validate inputs with Zod (`src/server/schemas.ts`), enforce strict ISO 8601 date/calendar validation and audit bounds (rejecting invalid or future inspection dates with HTTP `400` rather than substituting `now`), cap array lengths (500 IDs on bulk checks, 200 categories on CSV import, max 100 logs per page), and always generate `maintenance_logs.id` server-side via `crypto.randomUUID()`.
+- **Strict Tenant Scoping & Anti-Enumeration**: Every inventory, location, team, invitation, and log query (including set-based batched SQL updates) filters by `req.dbUser.stationId` on the server; cross-station equipment ID collisions return a generic conflict message without revealing another station's existence; `?invite=` and `?id=` URL parameters are stripped from the browser address bar immediately on load.
+- **Parameterized Queries & Email Safety**: 100% of SQL queries (including batched `VALUES` tuple updates) go through Drizzle ORM parameter bindings; invitation emails HTML-escape all dynamic fields and sanitize the `Host` header fallback when `APP_URL` is unset.
 - **Server-Side Code Integrity**: New and renamed 6-character equipment IDs are validated server-side against the 25-character safe alphabet and weighted Mod 25 check character, and verified unique before commit.
 
 ---
@@ -420,17 +420,18 @@ All endpoints are served from `server.ts`. Protected routes require `Authorizati
 ## 8. Key Source Layout Summary
 
 - `server.ts` — Express server entry point, security/compression/rate-limit middleware, `/healthz`, all REST API routes, centralized error handler, static SPA caching (`immutable` on `/assets`) / Vite dev middleware, and graceful shutdown.
-- `src/server/schemas.ts` — Zod validation schemas and `validateBody` middleware for all write endpoints.
-- `src/db/schema.ts` — Drizzle PostgreSQL table definitions, relations, `token_version`, and secondary/expression indexes.
+- `src/server/schemas.ts` — Zod validation schemas (including strict ISO 8601 date validation, inspection date bounds, and paginated `logsQuerySchema`) and `validateBody` middleware.
+- `src/db/schema.ts` — Drizzle PostgreSQL table definitions, relations, `token_version`, and composite/secondary/expression indexes (including `maintenance_logs_station_equipment_date_idx`).
 - `src/db/index.ts` — Exported PostgreSQL connection pool and Drizzle client.
-- `src/db/repository.ts` — Transactional business logic, auth user CRUD, password rotation, RBAC invariants, station isolation, location prefix backfill, and inventory/check persistence.
+- `src/db/repository.ts` — Transactional business logic, auth user CRUD, password rotation, RBAC invariants, station isolation, location prefix backfill, cursor-paginated log queries (`getStationLogsPage`), and set-based batched SQL writes (`performStationBulkCheck`, `upsertModel` interval sync).
 - `src/middleware/auth.ts` — Dual Bearer token verification (`fg1.*` HMAC w/ `tokenVersion` check & verified-email Firebase ID token) + RBAC middleware guards.
 - `src/lib/authCrypto.ts` — Async `scrypt` (`N=32768`) password hashing with legacy compatibility & rehash detection, HMAC session signing/verification, random token generators.
+- `src/lib/errors.ts` — Shared client error-to-toast message extraction (`getErrorMessage`) and abort detection (`isAbortError`).
 - `src/services/mailer.ts` — Nodemailer SMTP transport and `mailto:` fallback builder.
 - `src/utils.ts` — Shared 6-character equipment code engine (25-char safe alphabet, Place prefix suggestion, weighted Mod 25 check character, diagnostics, QR URL parser), status computation, Czech formatting, CSV export.
 - `src/data/performerRoles.ts` — Lightweight client-side performer role autocomplete list (keeping the 42 KB `src/data/jsdhoDefaults.ts` seed rules server-only).
 - `src/services/googleAuth.ts` — Firebase Google OAuth popup + in-memory password session token store.
-- `src/services/api.ts` — Typed frontend HTTP client.
+- `src/services/api.ts` — Typed frontend HTTP client with per-request timeouts (20s default, 45s long operations), `AbortSignal` support, and cursor-paginated history fetching (`getLogsPage`).
 - `src/lib/lazyWithRetry.ts` — Automatic retry and stale-chunk reload wrapper around `React.lazy()` dynamic imports (paired with Vite `optimizeDeps.include` pre-bundling).
-- `src/App.tsx` & `src/components/*` — React views, top-level `ErrorBoundary`, and lazy-loaded modals (`LoginForm`, `ChangePasswordModal`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `MaintenanceHistory`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
-- `src/__tests__/*` — Vitest unit tests (`codeEngine.test.ts`, `authAndStatus.test.ts`, `schemas.test.ts`).
+- `src/App.tsx` & `src/components/*` — Root state orchestrator (with sequence-guarded bootstrap, targeted local state updates, precomputed search index, `Set<string>` selection, single-pass stats), extracted layout/views (`AppShell`, `DashboardView`, `InventoryView`), top-level `ErrorBoundary`, paginated `MaintenanceHistory`, and lazy-loaded modals (`LoginForm`, `ChangePasswordModal`, `StationOnboarding`, `UnassignedStationView`, `EquipmentForm`, `EquipmentCard`, `CheckForm`, `BulkCheckModal`, `QuickCheckModal`, `Scanner`, `QRCodeModal`, `GlobalCatalog`, `StationTeamView`, `AdminUsersView`, `SettingsModal`, `SettingsMenu`).
+- `src/__tests__/*` — Vitest unit & PostgreSQL integration tests (`codeEngine.test.ts`, `authAndStatus.test.ts`, `schemas.test.ts`, `repository.integration.test.ts`).

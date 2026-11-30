@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { addDays, parseISO } from 'date-fns';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
+import { isValidIsoDateString } from '../server/schemas.ts';
 import {
   equipment,
   equipmentCategories,
@@ -93,6 +94,79 @@ export class DomainError extends Error {
     super(message);
     this.statusCode = statusCode;
   }
+}
+
+const MIN_AUDIT_TIMESTAMP_MS = Date.UTC(2000, 0, 1);
+const MAX_INSPECTION_FUTURE_DRIFT_MS = 24 * 60 * 60 * 1000;
+
+function parseStrictIsoDate(raw: string, fieldLabel = 'Datum'): Date {
+  const trimmed = raw.trim();
+  if (!isValidIsoDateString(trimmed)) {
+    throw new DomainError(
+      `${fieldLabel} má neplatný formát (očekává se ISO 8601, např. 2026-04-12 nebo 2026-04-12T10:00:00Z).`,
+      400
+    );
+  }
+  const parsed = parseISO(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new DomainError(`${fieldLabel} není platné datum.`, 400);
+  }
+  return parsed;
+}
+
+function parseOptionalStrictIsoDate(
+  raw: string | null | undefined,
+  fieldLabel = 'Datum'
+): Date | null {
+  if (raw == null || raw === '') return null;
+  return parseStrictIsoDate(raw, fieldLabel);
+}
+
+function parseStrictInspectionDate(raw: string | undefined): Date {
+  if (raw === undefined) return new Date();
+  const parsed = parseStrictIsoDate(raw, 'Datum kontroly');
+  const ms = parsed.getTime();
+  if (ms < MIN_AUDIT_TIMESTAMP_MS || ms > Date.now() + MAX_INSPECTION_FUTURE_DRIFT_MS) {
+    throw new DomainError(
+      'Datum kontroly musí být od roku 2000 do dnešního dne (nelze zapisovat budoucí kontroly).',
+      400
+    );
+  }
+  return parsed;
+}
+
+export interface LogsPageResult {
+  items: MaintenanceLog[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalCount: number;
+}
+
+export interface LogsPageQuery {
+  equipmentId?: string;
+  statusAfter?: CheckOutcome;
+  fromDate?: string;
+  toDate?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+function encodeLogCursor(checkDate: Date, id: string): string {
+  return `${checkDate.toISOString()}|${id}`;
+}
+
+function decodeLogCursor(rawCursor: string): { checkDate: Date; id: string } {
+  const separatorIndex = rawCursor.indexOf('|');
+  if (separatorIndex <= 0 || separatorIndex === rawCursor.length - 1) {
+    throw new DomainError('Neplatný kurzor stránkování historie.', 400);
+  }
+  const datePart = rawCursor.slice(0, separatorIndex);
+  const idPart = rawCursor.slice(separatorIndex + 1).trim();
+  if (!idPart || idPart.length > 100) {
+    throw new DomainError('Neplatný kurzor stránkování historie.', 400);
+  }
+  const parsedDate = parseStrictIsoDate(datePart, 'Kurzor historie');
+  return { checkDate: parsedDate, id: idPart };
 }
 
 function normalizeRole(role: string): UserRole {
@@ -2089,7 +2163,7 @@ export async function upsertModel(
           periodicalChecks: model.periodicalChecks ?? [],
           maintenanceNotes: model.maintenanceNotes ?? '',
           needsAdminReview: Boolean(model.needsAdminReview),
-          createdAt: model.createdAt ? parseISO(model.createdAt) : now,
+          createdAt: model.createdAt ? parseStrictIsoDate(model.createdAt, 'Datum vytvoření modelu') : now,
           updatedAt: now,
         })
         .onConflictDoUpdate({
@@ -2113,37 +2187,44 @@ export async function upsertModel(
           .from(equipment)
           .where(and(eq(equipment.stationId, stationId), eq(equipment.modelId, model.id)));
 
-        for (const unit of stationUnits) {
-          const baseDate = unit.lastCheckDate ?? now;
-          const nextCheck = addDays(baseDate, interval);
-          const recomputedStatus = computeEquipmentStatus(
-            {
-              id: unit.id,
-              name: unit.name,
-              categoryId: model.categoryId,
-              modelId: unit.modelId,
-              lastCheckDate: unit.lastCheckDate ? unit.lastCheckDate.toISOString() : null,
-              nextCheckDate: nextCheck.toISOString(),
-              maintenanceFrequency: interval,
-              location: unit.location,
-              status: unit.status,
-              notes: unit.notes,
-              createdAt: unit.createdAt.toISOString(),
-            },
-            now,
-            warningDaysBeforeDue
-          );
+        if (stationUnits.length > 0) {
+          const unitUpdates = stationUnits.map((unit) => {
+            const baseDate = unit.lastCheckDate ?? now;
+            const nextCheck = addDays(baseDate, interval);
+            const recomputedStatus = computeEquipmentStatus(
+              {
+                id: unit.id,
+                name: unit.name,
+                categoryId: model.categoryId,
+                modelId: unit.modelId,
+                lastCheckDate: unit.lastCheckDate ? unit.lastCheckDate.toISOString() : null,
+                nextCheckDate: nextCheck.toISOString(),
+                maintenanceFrequency: interval,
+                location: unit.location,
+                status: unit.status,
+                notes: unit.notes,
+                createdAt: unit.createdAt.toISOString(),
+              },
+              now,
+              warningDaysBeforeDue
+            );
+            return { id: unit.id, nextCheck, status: recomputedStatus };
+          });
 
-          await tx
-            .update(equipment)
-            .set({
-              categoryId: model.categoryId,
-              maintenanceFrequency: interval,
-              nextCheckDate: nextCheck,
-              status: recomputedStatus,
-              updatedAt: now,
-            })
-            .where(and(eq(equipment.id, unit.id), eq(equipment.stationId, stationId)));
+          const valueTuples = unitUpdates.map(
+            (u) => sql`(${u.id}::text, ${u.nextCheck}::timestamp, ${u.status}::text)`
+          );
+          await tx.execute(sql`
+            UPDATE equipment AS e
+            SET
+              category_id = ${model.categoryId},
+              maintenance_frequency = ${interval},
+              next_check_date = v.next_check_date,
+              status = v.status,
+              updated_at = ${now}::timestamp
+            FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(id, next_check_date, status)
+            WHERE e.id = v.id AND e.station_id = ${stationId}
+          `);
         }
       }
 
@@ -2287,6 +2368,12 @@ export async function upsertStationEquipment(
         : null;
     const cleanCustomChecks = sanitizeCustomChecks(item.customChecks);
 
+    const parsedLastCheckDate = parseOptionalStrictIsoDate(item.lastCheckDate, 'Datum poslední kontroly');
+    const parsedNextCheckDate = parseOptionalStrictIsoDate(item.nextCheckDate, 'Datum příští kontroly');
+    const parsedCreatedAt = item.createdAt
+      ? parseStrictIsoDate(item.createdAt, 'Datum vytvoření')
+      : now;
+
     const result = await db
       .insert(equipment)
       .values({
@@ -2297,15 +2384,15 @@ export async function upsertStationEquipment(
         serialNumber: cleanSerialNumber,
         categoryId: item.categoryId,
         modelId: item.modelId,
-        lastCheckDate: item.lastCheckDate ? parseISO(item.lastCheckDate) : null,
-        nextCheckDate: item.nextCheckDate ? parseISO(item.nextCheckDate) : null,
+        lastCheckDate: parsedLastCheckDate,
+        nextCheckDate: parsedNextCheckDate,
         maintenanceFrequency: freq,
         locationId: resolvedLoc.locationId,
         location: resolvedLoc.locationName,
         status: computedStatus,
         notes: item.notes ?? '',
         customChecks: cleanCustomChecks,
-        createdAt: item.createdAt ? parseISO(item.createdAt) : now,
+        createdAt: parsedCreatedAt,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -2316,8 +2403,8 @@ export async function upsertStationEquipment(
           serialNumber: cleanSerialNumber,
           categoryId: item.categoryId,
           modelId: item.modelId,
-          lastCheckDate: item.lastCheckDate ? parseISO(item.lastCheckDate) : null,
-          nextCheckDate: item.nextCheckDate ? parseISO(item.nextCheckDate) : null,
+          lastCheckDate: parsedLastCheckDate,
+          nextCheckDate: parsedNextCheckDate,
           maintenanceFrequency: freq,
           locationId: resolvedLoc.locationId,
           location: resolvedLoc.locationName,
@@ -2401,6 +2488,15 @@ export async function renameStationEquipment(
           ? newItem.serialNumber.trim().slice(0, 100)
           : null;
 
+      const parsedLastCheckDate = parseOptionalStrictIsoDate(
+        newItem.lastCheckDate,
+        'Datum poslední kontroly'
+      );
+      const parsedNextCheckDate = parseOptionalStrictIsoDate(
+        newItem.nextCheckDate,
+        'Datum příští kontroly'
+      );
+
       const result = await tx
         .update(equipment)
         .set({
@@ -2410,8 +2506,8 @@ export async function renameStationEquipment(
           serialNumber: cleanSerialNumber,
           categoryId: newItem.categoryId,
           modelId: newItem.modelId,
-          lastCheckDate: newItem.lastCheckDate ? parseISO(newItem.lastCheckDate) : null,
-          nextCheckDate: newItem.nextCheckDate ? parseISO(newItem.nextCheckDate) : null,
+          lastCheckDate: parsedLastCheckDate,
+          nextCheckDate: parsedNextCheckDate,
           maintenanceFrequency: freq,
           locationId: resolvedLoc.locationId,
           location: resolvedLoc.locationName,
@@ -2447,35 +2543,99 @@ export async function deleteStationEquipment(stationId: string, id: string): Pro
 
 // --- Maintenance Logs, Individual Checks & Bulk Checks ---
 
-export async function getStationLogs(
+export async function getRecentStationLogs(
   stationId: string,
-  equipmentId?: string,
-  limit?: number
+  limit = 10
 ): Promise<MaintenanceLog[]> {
   try {
-    const whereClause = equipmentId
-      ? and(
-          eq(maintenanceLogs.stationId, stationId),
-          eq(maintenanceLogs.equipmentId, equipmentId.trim().toUpperCase())
-        )
-      : eq(maintenanceLogs.stationId, stationId);
-
-    const baseQuery = db
+    const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+    const rows = await db
       .select()
       .from(maintenanceLogs)
-      .where(whereClause)
-      .orderBy(desc(maintenanceLogs.checkDate));
-
-    const effectiveLimit =
-      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
-        ? Math.min(2000, Math.round(limit))
-        : undefined;
-
-    const rows = effectiveLimit ? await baseQuery.limit(effectiveLimit) : await baseQuery;
+      .where(eq(maintenanceLogs.stationId, stationId))
+      .orderBy(desc(maintenanceLogs.checkDate), desc(maintenanceLogs.id))
+      .limit(safeLimit);
 
     return rows.map(mapLogRow);
   } catch (error) {
-    console.error('Database query failed (getStationLogs):', error);
+    console.error('Database query failed (getRecentStationLogs):', error);
+    throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+
+export async function getStationLogsPage(
+  stationId: string,
+  options: LogsPageQuery = {}
+): Promise<LogsPageResult> {
+  try {
+    const safeLimit =
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(100, Math.round(options.limit)))
+        : 50;
+
+    const baseConditions = [eq(maintenanceLogs.stationId, stationId)];
+
+    if (options.equipmentId && options.equipmentId.trim()) {
+      baseConditions.push(eq(maintenanceLogs.equipmentId, options.equipmentId.trim().toUpperCase()));
+    }
+    if (options.statusAfter) {
+      baseConditions.push(eq(maintenanceLogs.statusAfter, options.statusAfter));
+    }
+    if (options.fromDate) {
+      const fromParsed = parseStrictIsoDate(options.fromDate, 'Datum od');
+      baseConditions.push(gte(maintenanceLogs.checkDate, fromParsed));
+    }
+    if (options.toDate) {
+      const toRaw = options.toDate.trim();
+      const toParsed = parseStrictIsoDate(toRaw, 'Datum do');
+      // If date-only (YYYY-MM-DD), include the entire end day up to 23:59:59.999
+      if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
+        toParsed.setUTCHours(23, 59, 59, 999);
+      }
+      baseConditions.push(lte(maintenanceLogs.checkDate, toParsed));
+    }
+
+    const baseWhere = and(...baseConditions);
+
+    const pageConditions = [...baseConditions];
+    if (options.cursor) {
+      const decoded = decodeLogCursor(options.cursor);
+      pageConditions.push(
+        or(
+          lt(maintenanceLogs.checkDate, decoded.checkDate),
+          and(
+            eq(maintenanceLogs.checkDate, decoded.checkDate),
+            lt(maintenanceLogs.id, decoded.id)
+          )
+        )!
+      );
+    }
+
+    const [totalRows, pageRows] = await Promise.all([
+      db.select({ value: count() }).from(maintenanceLogs).where(baseWhere),
+      db
+        .select()
+        .from(maintenanceLogs)
+        .where(and(...pageConditions))
+        .orderBy(desc(maintenanceLogs.checkDate), desc(maintenanceLogs.id))
+        .limit(safeLimit + 1),
+    ]);
+
+    const hasMore = pageRows.length > safeLimit;
+    const slicedRows = hasMore ? pageRows.slice(0, safeLimit) : pageRows;
+    const lastRow = slicedRows[slicedRows.length - 1];
+    const nextCursor =
+      hasMore && lastRow ? encodeLogCursor(lastRow.checkDate, lastRow.id) : null;
+
+    return {
+      items: slicedRows.map(mapLogRow),
+      nextCursor,
+      hasMore,
+      totalCount: Number(totalRows[0]?.value ?? 0),
+    };
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    console.error('Database query failed (getStationLogsPage):', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }
@@ -2483,10 +2643,12 @@ export async function getStationLogs(
 export async function createMaintenanceLog(
   stationId: string,
   performedByUid: string,
-  log: Omit<MaintenanceLog, 'id'> & { id?: string }
+  log: Omit<MaintenanceLog, 'id' | 'checkDate'> & { id?: string; checkDate?: string }
 ): Promise<MaintenanceLog> {
   try {
     const cleanEquipmentId = log.equipmentId.trim().toUpperCase();
+    const effectiveCheckDate = parseStrictInspectionDate(log.checkDate);
+
     const ownedItem = await db
       .select({ id: equipment.id })
       .from(equipment)
@@ -2505,7 +2667,7 @@ export async function createMaintenanceLog(
         equipmentId: cleanEquipmentId,
         performedByUid,
         performedBy: log.performedBy.trim(),
-        checkDate: log.checkDate ? parseISO(log.checkDate) : new Date(),
+        checkDate: effectiveCheckDate,
         notes: log.notes ?? '',
         statusAfter: log.statusAfter,
         completedTasks: log.completedTasks ?? [],
@@ -2523,6 +2685,7 @@ export async function createMaintenanceLog(
 /**
  * Atomically records an individual check for a single equipment item and updates
  * only its check timestamps and status. Accessible to all station members (including 'user').
+ * Rejects malformed or out-of-range check dates with HTTP 400 instead of substituting now.
  */
 export async function recordIndividualEquipmentCheck(
   stationId: string,
@@ -2539,8 +2702,7 @@ export async function recordIndividualEquipmentCheck(
 ): Promise<{ equipment: Equipment; log: MaintenanceLog }> {
   try {
     const cleanEquipmentId = equipmentId.trim().toUpperCase();
-    const parsedCheckDate = data.checkDate ? parseISO(data.checkDate) : new Date();
-    const effectiveDate = Number.isNaN(parsedCheckDate.getTime()) ? new Date() : parsedCheckDate;
+    const effectiveDate = parseStrictInspectionDate(data.checkDate);
     const now = new Date();
 
     const result = await db.transaction(async (tx) => {
@@ -2617,6 +2779,12 @@ export async function recordIndividualEquipmentCheck(
   }
 }
 
+export interface BulkCheckResult {
+  updatedCount: number;
+  updatedItems: Equipment[];
+  createdLogs: MaintenanceLog[];
+}
+
 export async function performStationBulkCheck(
   stationId: string,
   performedByUid: string,
@@ -2628,12 +2796,14 @@ export async function performStationBulkCheck(
     statusAfter: CheckOutcome;
     completedTasks: string[];
   }
-): Promise<number> {
+): Promise<BulkCheckResult> {
   try {
     const uniqueIds = Array.from(
       new Set<string>(equipmentIds.map((id) => id.trim().toUpperCase()))
     );
-    if (uniqueIds.length === 0) return 0;
+    if (uniqueIds.length === 0) {
+      return { updatedCount: 0, updatedItems: [], createdLogs: [] };
+    }
 
     return await db.transaction(async (tx) => {
       const targets = await tx
@@ -2641,7 +2811,9 @@ export async function performStationBulkCheck(
         .from(equipment)
         .where(and(eq(equipment.stationId, stationId), inArray(equipment.id, uniqueIds)));
 
-      if (targets.length === 0) return 0;
+      if (targets.length === 0) {
+        return { updatedCount: 0, updatedItems: [], createdLogs: [] };
+      }
 
       const intervals = new Set<number>(targets.map((t) => t.maintenanceFrequency));
       if (intervals.size > 1) {
@@ -2652,7 +2824,11 @@ export async function performStationBulkCheck(
       }
 
       const now = new Date();
-      for (const item of targets) {
+      const trimmedPerformer = logData.performedBy.trim();
+      const cleanNotes = logData.notes ?? '';
+      const cleanTasks = logData.completedTasks ?? [];
+
+      const computedUpdates = targets.map((item) => {
         const nextCheck = addDays(now, item.maintenanceFrequency);
         const computedStatus = computeEquipmentStatus(
           {
@@ -2671,31 +2847,60 @@ export async function performStationBulkCheck(
           now,
           warningDaysBeforeDue
         );
+        return { item, nextCheck, computedStatus };
+      });
 
-        await tx
-          .update(equipment)
-          .set({
+      // Single set-based batched UPDATE scoped to station_id
+      const valueTuples = computedUpdates.map(
+        (u) => sql`(${u.item.id}::text, ${u.nextCheck}::timestamp, ${u.computedStatus}::text)`
+      );
+      await tx.execute(sql`
+        UPDATE equipment AS e
+        SET
+          last_check_date = ${now}::timestamp,
+          next_check_date = v.next_check_date,
+          status = v.status,
+          updated_at = ${now}::timestamp
+        FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(id, next_check_date, status)
+        WHERE e.id = v.id AND e.station_id = ${stationId}
+      `);
+
+      // Single multi-row INSERT for all maintenance logs
+      const insertedLogs = await tx
+        .insert(maintenanceLogs)
+        .values(
+          computedUpdates.map(({ item }) => ({
+            id: `log-${crypto.randomUUID()}`,
+            stationId,
+            equipmentId: item.id,
+            performedByUid,
+            performedBy: trimmedPerformer,
+            checkDate: now,
+            notes: cleanNotes,
+            statusAfter: logData.statusAfter,
+            completedTasks: cleanTasks,
+          }))
+        )
+        .returning();
+
+      const updatedItems = computedUpdates.map(({ item, nextCheck, computedStatus }) =>
+        mapEquipmentRow(
+          {
+            ...item,
             lastCheckDate: now,
             nextCheckDate: nextCheck,
             status: computedStatus,
             updatedAt: now,
-          })
-          .where(and(eq(equipment.id, item.id), eq(equipment.stationId, stationId)));
+          },
+          warningDaysBeforeDue
+        )
+      );
 
-        await tx.insert(maintenanceLogs).values({
-          id: `log-${crypto.randomUUID()}`,
-          stationId,
-          equipmentId: item.id,
-          performedByUid,
-          performedBy: logData.performedBy.trim(),
-          checkDate: now,
-          notes: logData.notes ?? '',
-          statusAfter: logData.statusAfter,
-          completedTasks: logData.completedTasks ?? [],
-        });
-      }
-
-      return targets.length;
+      return {
+        updatedCount: updatedItems.length,
+        updatedItems,
+        createdLogs: insertedLogs.map(mapLogRow),
+      };
     });
   } catch (error) {
     if (error instanceof DomainError) throw error;

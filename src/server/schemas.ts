@@ -12,6 +12,80 @@ const equipmentStatusSchema = z.enum([
 const userRoleSchema = z.enum(['admin', 'manager', 'specialist', 'user']);
 const stationAssignableRoleSchema = z.enum(['manager', 'specialist', 'user']);
 
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Validates that a string is a real ISO 8601 date (YYYY-MM-DD) or timezone-qualified
+ * ISO 8601 timestamp (e.g. 2026-04-12T10:15:00.000Z or 2026-04-12T12:15:00+02:00)
+ * and represents a valid calendar date (rejecting e.g. 2026-02-31).
+ */
+export function isValidIsoDateString(value: string): boolean {
+  const trimmed = value.trim();
+  const dateMatch = ISO_DATE_ONLY_RE.exec(trimmed);
+  const dtMatch = dateMatch ? null : ISO_DATETIME_RE.exec(trimmed);
+  const match = dateMatch || dtMatch;
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+  // Verify calendar date doesn't roll over (e.g., Feb 30 -> Mar 2)
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return false;
+  }
+
+  if (dtMatch) {
+    const hour = Number(dtMatch[4]);
+    const minute = Number(dtMatch[5]);
+    const second = dtMatch[6] ? Number(dtMatch[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return false;
+  }
+
+  const parsed = new Date(trimmed);
+  return !Number.isNaN(parsed.getTime());
+}
+
+const MIN_AUDIT_YEAR = 2000;
+const MAX_FUTURE_DRIFT_MS = 24 * 60 * 60 * 1000; // Allow up to 24h ahead for timezone offsets
+
+export const isoDateStringSchema = z
+  .string()
+  .trim()
+  .max(64, 'Datum je příliš dlouhé.')
+  .refine(isValidIsoDateString, {
+    message: 'Neplatný formát data (očekává se ISO 8601, např. 2026-04-12 nebo 2026-04-12T10:00:00Z).',
+  });
+
+export const inspectionDateSchema = isoDateStringSchema.refine(
+  (val) => {
+    const ms = new Date(val).getTime();
+    const minMs = Date.UTC(MIN_AUDIT_YEAR, 0, 1);
+    const maxMs = Date.now() + MAX_FUTURE_DRIFT_MS;
+    return ms >= minMs && ms <= maxMs;
+  },
+  {
+    message: 'Datum kontroly musí být od roku 2000 do dnešního dne (nelze zapisovat budoucí kontroly).',
+  }
+);
+
+export const logsQuerySchema = z.object({
+  equipmentId: z.string().trim().min(1).max(16).optional(),
+  statusAfter: checkOutcomeSchema.optional(),
+  fromDate: isoDateStringSchema.optional(),
+  toDate: isoDateStringSchema.optional(),
+  cursor: z.string().trim().min(1).max(160).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+});
+
 export const periodicalCheckTaskSchema = z.object({
   id: z.string().trim().min(1).max(100),
   title: z.string().trim().min(1, 'Název kontrolního úkonu je povinný.').max(240),
@@ -116,8 +190,8 @@ export const upsertModelBodySchema = z.object({
     periodicalChecks: z.array(periodicalCheckTaskSchema).max(100).optional().default([]),
     maintenanceNotes: z.string().max(2000).optional().default(''),
     needsAdminReview: z.boolean().optional().default(false),
-    createdAt: z.string().max(64).optional(),
-    updatedAt: z.string().max(64).optional(),
+    createdAt: isoDateStringSchema.optional(),
+    updatedAt: isoDateStringSchema.optional(),
   }),
   syncIntervalToExistingUnits: z.boolean().optional().default(false),
 });
@@ -136,19 +210,19 @@ export const equipmentBodySchema = z.object({
   serialNumber: z.string().trim().max(100).optional().nullable(),
   categoryId: z.string().trim().min(1, 'Kategorie je povinná.').max(100),
   modelId: z.string().trim().min(1, 'Model je povinný.').max(100),
-  lastCheckDate: z.string().max(64).nullable().optional(),
-  nextCheckDate: z.string().max(64).nullable().optional(),
+  lastCheckDate: isoDateStringSchema.nullable().optional(),
+  nextCheckDate: isoDateStringSchema.nullable().optional(),
   maintenanceFrequency: z.coerce.number().int().min(1).max(3650),
   locationId: z.string().trim().max(100).nullable().optional(),
   location: z.string().trim().max(120).optional().default(''),
   status: equipmentStatusSchema.optional().default('Good'),
   notes: z.string().max(2000).optional().default(''),
   customChecks: z.array(periodicalCheckTaskSchema).max(50).nullable().optional(),
-  createdAt: z.string().max(64).optional(),
+  createdAt: isoDateStringSchema.optional(),
 });
 
 export const individualCheckBodySchema = z.object({
-  checkDate: z.string().max(64).optional(),
+  checkDate: inspectionDateSchema.optional(),
   performedBy: z.string().trim().min(1, 'Vyplňte jméno provádějící osoby.').max(120),
   notes: z.string().max(2000).optional().default(''),
   statusAfter: checkOutcomeSchema,
@@ -157,7 +231,7 @@ export const individualCheckBodySchema = z.object({
 
 export const maintenanceLogBodySchema = z.object({
   equipmentId: z.string().trim().min(1, 'Chybí ID vybavení.').max(16),
-  checkDate: z.string().max(64).optional(),
+  checkDate: inspectionDateSchema.optional(),
   performedBy: z.string().trim().min(1, 'Vyplňte jméno provádějící osoby.').max(120),
   notes: z.string().max(2000).optional().default(''),
   statusAfter: checkOutcomeSchema,
