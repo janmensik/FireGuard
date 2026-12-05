@@ -837,7 +837,7 @@ async function startServer() {
   });
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FireGuard server listening on http://0.0.0.0:${PORT}`);
+    console.log(`PožárníEvidence server listening on http://0.0.0.0:${PORT}`);
   });
 
   // Graceful shutdown for Cloud Run / container SIGTERM & SIGINT
@@ -845,7 +845,7 @@ async function startServer() {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}, shutting down FireGuard server gracefully...`);
+    console.log(`Received ${signal}, shutting down PožárníEvidence server gracefully...`);
     server.close(() => {
       pool
         .end()

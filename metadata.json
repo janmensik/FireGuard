@@ -3,5 +3,8 @@
   "description": "Inventory and maintenance tracking for firefighter equipment with QR code scanning.",
   "requestFramePermissions": [
     "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }

@@ -1,6 +1,6 @@
-# FireGuard — Firestation Equipment & Inspection Manager
+# PožárníEvidence — Firestation Equipment & Inspection Manager
 
-**FireGuard** is a multi-tenant web application for fire departments and volunteer firefighting units (JSDH / HZS) to manage station equipment inventory, track periodic safety inspections and maintenance logs, generate printable QR labels, and coordinate unit teams.
+**PožárníEvidence** is a multi-tenant web application for fire departments and volunteer firefighting units (JSDH / HZS) to manage station equipment inventory, track periodic safety inspections and maintenance logs, generate printable QR labels, and coordinate unit teams.
 
 > **Full Technical Documentation:** See **[APP.md](./APP.md)** for a complete specification of the architecture, technology stack, business logic (including RBAC, authentication, and the 6-character equipment code standard), PostgreSQL database schema, REST API endpoints, and deployment pipeline.
 
@@ -67,6 +67,6 @@
 
 ## Deployment
 
-FireGuard includes a multi-stage non-root `Dockerfile` (`node:22-slim` with `/healthz` healthcheck) and a GitHub Actions workflow (`.github/workflows/deploy.yml`) that automatically typechecks, runs unit tests, builds, and redeploys to **Google Cloud Run** on every push to `main`.
+PožárníEvidence includes a multi-stage non-root `Dockerfile` (`node:22-slim` with `/healthz` healthcheck) and a GitHub Actions workflow (`.github/workflows/deploy.yml`) that automatically typechecks, runs unit tests, builds, and redeploys to **Google Cloud Run** on every push to `main`.
 
 See **[APP.md](./APP.md)** for full environment variable documentation, Cloud Run CI/CD secrets/variables setup, database schema details, and system architecture.

@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error) {
-    console.error('Neočekávaná chyba rozhraní FireGuard:', error);
+    console.error('Neočekávaná chyba rozhraní PožárníEvidence:', error);
   }
 
   render() {

@@ -1,12 +1,12 @@
-# FireGuard — Technical & Application Reference (`APP.md`)
+# PožárníEvidence — Technical & Application Reference (`APP.md`)
 
-> Living technical documentation for **FireGuard** — a multi-tenant firestation equipment inventory, periodic inspection, and maintenance tracking web application. Keep this document updated whenever architecture, business rules, database schema, or API endpoints change.
+> Living technical documentation for **PožárníEvidence** — a multi-tenant firestation equipment inventory, periodic inspection, and maintenance tracking web application. Keep this document updated whenever architecture, business rules, database schema, or API endpoints change.
 
 ---
 
 ## 1. Application Overview
 
-FireGuard helps firefighting units (volunteer JSDH units and municipal firestations) maintain operational readiness by tracking every piece of equipment, its physical location (fire engine, utility vehicle, boat, garage, storage room, trailer), its required periodic inspections/maintenance checklists, and a permanent audit trail of completed checks.
+PožárníEvidence helps firefighting units (volunteer JSDH units and municipal firestations) maintain operational readiness by tracking every piece of equipment, its physical location (fire engine, utility vehicle, boat, garage, storage room, trailer), its required periodic inspections/maintenance checklists, and a permanent audit trail of completed checks.
 
 The application is designed around a **shared read-only global catalog** of equipment types, specific models, and regulatory inspection rules (maintained by Global Admins), paired with **strictly isolated per-station workspaces** for each firefighting unit's Places, inventory instances, custom per-item checks, team members, and inspection logs.
 
@@ -87,7 +87,7 @@ The application is designed around a **shared read-only global catalog** of equi
 
 ### 3.2 Authentication & Session Lifecycle
 
-FireGuard supports two equal authentication paths backed by the same `users` table in PostgreSQL:
+PožárníEvidence supports two equal authentication paths backed by the same `users` table in PostgreSQL:
 
 1. **Email + Password (`auth_provider = 'password'`)**:
    - Passwords require **minimum 10 characters** (max 128) on registration and password changes, hashed asynchronously with Node `crypto.scrypt` (`N=32768, r=8, p=1`, 64-byte key, 16-byte random salt, stored as `scrypt$32768$8$1$<salt>$<hash>`). Legacy 3-part hashes remain verifiable and are transparently upgraded on login. Missing-user logins execute a dummy `scrypt` pass to prevent timing-based account enumeration.

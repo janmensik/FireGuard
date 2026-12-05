@@ -46,7 +46,7 @@ const UnassignedStationView: React.FC<UnassignedStationViewProps> = ({
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-600 text-white">
               <Flame className="h-5 w-5" />
             </div>
-            <span className="text-base font-bold tracking-tight text-slate-900">FireGuard</span>
+            <span className="text-base font-bold tracking-tight text-slate-900">PožárníEvidence</span>
           </div>
 
           <button

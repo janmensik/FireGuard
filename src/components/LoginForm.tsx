@@ -130,14 +130,14 @@ const LoginForm: React.FC<LoginFormProps> = ({
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-600 text-white">
                 <Flame className="h-5 w-5" />
               </div>
-              <span className="text-lg font-bold tracking-tight">FireGuard</span>
+              <span className="text-lg font-bold tracking-tight">PožárníEvidence</span>
             </div>
 
             <h1 className="mt-10 text-2xl font-bold tracking-tight text-balance text-white sm:text-3xl">
-              Evidence a revize zásahové techniky
+              Evidence kontrol a revizí zásahové techniky pro JSDH
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
-              Každá jednotka spravuje vlastní umístění, inventář a kontroly nad společným katalogem techniky a periodických lhůt.
+              Evidence techniky pro jednotky sborů dobrovolných hasičů, včetně pravidelných kontrol a revizí.
             </p>
           </div>
 
@@ -145,7 +145,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
             <div className="flex items-start gap-3 text-xs leading-relaxed text-slate-300">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
               <span>
-                Správce stanice vede tým a umístění, Technik upravuje vybavení i vlastní kontroly a Člen jednotky zapisuje pravidelné kontroly a údržbu.
+                provozuje men123 s.r.o. | Kontakt: <a href="mailto:jan.mensik@gmail.com">jan.mensik@gmail.com</a>
               </span>
             </div>
           </div>

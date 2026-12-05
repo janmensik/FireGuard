@@ -54,7 +54,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `fireguard-qr-${equipment.id}.svg`;
+    link.download = `pozarni-evidence-qr-${equipment.id}.svg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -123,7 +123,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
           <div className="mt-0.5 text-xs text-slate-500">{equipment.location}</div>
           {stationName && (
             <div className="mt-2 text-[11px] font-medium text-slate-400">
-              FireGuard · {stationName} · Interval {formatIntervalDays(equipment.maintenanceFrequency)}
+              PožárníEvidence · {stationName} · Interval {formatIntervalDays(equipment.maintenanceFrequency)}
             </div>
           )}
         </div>

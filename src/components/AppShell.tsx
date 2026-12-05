@@ -151,7 +151,7 @@ const AppShell: React.FC<AppShellProps> = ({
             <Flame className="h-4 w-4" />
           </div>
           <span className="whitespace-nowrap text-base font-bold tracking-tight text-slate-900">
-            FireGuard
+            PožárníEvidence
           </span>
         </div>
 
@@ -223,7 +223,7 @@ const AppShell: React.FC<AppShellProps> = ({
                 <Flame className="h-4 w-4" />
               </div>
               <span className="whitespace-nowrap text-base font-bold tracking-tight text-slate-900">
-                FireGuard
+                PožárníEvidence
               </span>
             </button>
 

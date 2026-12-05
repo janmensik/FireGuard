@@ -246,7 +246,7 @@ export function exportCatalogToCsv(categories: EquipmentCategory[]): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'fireguard-globalni-katalog.csv';
+  link.download = 'pozarni-evidence-globalni-katalog.csv';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

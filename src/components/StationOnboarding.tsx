@@ -196,7 +196,7 @@ const StationOnboarding: React.FC<StationOnboardingProps> = ({
               <Flame className="h-5 w-5" />
             </div>
             <div>
-              <div className="text-base font-bold tracking-tight text-slate-900">FireGuard</div>
+              <div className="text-base font-bold tracking-tight text-slate-900">PožárníEvidence</div>
               <div className="text-xs text-slate-500">
                 Přihlášen(a): {user.name} ({user.email}) · Správce
               </div>

@@ -573,7 +573,7 @@ export function exportInventoryToCsv(
 
   const link = document.createElement('a');
   link.href = url;
-  link.download = `fireguard-inventar-${safeStation || 'stanice'}-${dateStamp}.csv`;
+  link.download = `pozarni-evidence-inventar-${safeStation || 'stanice'}-${dateStamp}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

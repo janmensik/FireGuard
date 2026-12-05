@@ -1,6 +1,6 @@
 {
-  "short_name": "FireGuard",
-  "name": "FireGuard — Evidence a údržba hasičského vybavení",
+  "short_name": "PožárníEvidence",
+  "name": "PožárníEvidence — Evidence a údržba hasičského vybavení",
   "description": "Inventory and maintenance tracking for firefighter equipment with QR code scanning.",
   "icons": [
     {
